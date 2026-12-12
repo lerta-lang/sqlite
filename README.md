@@ -8,7 +8,7 @@ import sleep from 'std:time'
 
 db := SQLite.open('app.db')
 db.execute 'CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY, name TEXT)'
-db.execute 'INSERT INTO people (name) VALUES (?)', ['ann']
+db.execute_named 'INSERT INTO people (name) VALUES (:name)', { 'name': 'ann' }
 for row in db.query('SELECT id, name FROM people WHERE id >= ?', [1])
   print "#{row.int('id')!}: #{row.text('name')!}"
 await db.transaction((tx) ->
@@ -24,8 +24,9 @@ db.close()
 | `SQLite.open(path: String, { busy_timeout: Float = 5.0 }): SQLite` | Opens the file, creating it if there is none; `':memory:'` and `file:` URIs as SQLite takes them. A statement that finds the database locked by another connection waits up to `busy_timeout` seconds, then throws `SQLiteError` 5 (`SQLITE_BUSY`). |
 | `db.execute(sql, parameters = []): Int` | Runs one statement and gives the rows it inserted, updated or deleted. |
 | `db.query(sql, parameters = []): Row[]` | Runs one statement and gives its rows. Columns of one name throw: name them apart with `AS`. |
+| `db.execute_named(sql, parameters: Map<String, Value>): Int`, `db.query_named(sql, parameters: Map<String, Value>): Row[]` | As `execute` and `query`, with the parameters by name, for `:name`, `@name` and `$name`, whose keys leave out the `:`, `@` or `$`: `db.query_named('SELECT * FROM people WHERE name = :name', { 'name': 'ann' })`. A name without a value, a value without a name, one name with two signs, a `?`, or a `?N` at a place without a name throws; a `?N` takes the value of the name at its place, as in SQLite. |
 | `db.last_insert_id(): Int` | The rowid of the last row inserted, or 0. |
-| `db.transaction(body: (Transaction) -> Promise): Promise` | Runs the body, which may await, in a transaction: commits it once the body ends, or rolls it back if the body or the commit throws, and throws again. The body runs its statements by the handle it is given, `tx.execute`, `tx.query`, `tx.last_insert_id` and `tx.transaction`, the last of which is a savepoint that rolls back alone. While it is open, the database's own statements and transactions throw, so that no other code runs inside it; after it ends, the handle's do. If SQLite rolls back all of it, as on `INSERT OR ROLLBACK`, the handle's statements throw rather than run outside it. |
+| `db.transaction(body: (Transaction) -> Promise): Promise` | Runs the body, which may await, in a transaction: commits it once the body ends, or rolls it back if the body or the commit throws, and throws again. The body runs its statements by the handle it is given, `tx.execute`, `tx.query`, their `_named` forms, `tx.last_insert_id` and `tx.transaction`, the last of which is a savepoint that rolls back alone. While it is open, the database's own statements and transactions throw, so that no other code runs inside it; after it ends, the handle's do. If SQLite rolls back all of it, as on `INSERT OR ROLLBACK`, the handle's statements throw rather than run outside it. |
 | `db.close(): void` | Closes the database; the methods throw after it. Without it, the database closes once nothing holds it. |
 | `Value` | `(Int \| Float \| String \| Binary)?`: INTEGER, REAL, TEXT, BLOB or NULL. TEXT that is not UTF-8 is read as `Binary`. |
 | `Transaction` | The handle of an open transaction, as above. |

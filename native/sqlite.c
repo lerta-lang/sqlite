@@ -98,6 +98,13 @@ int64_t lerta_sqlite_parameter_count(int64_t stmt) {
   return sqlite3_bind_parameter_count(STMT(stmt));
 }
 
+// The name of the parameter at the place, from 1, with its `:`, `@` or `$`, as `:name`, or `?2` of
+// a numbered one; NULL for a `?`.
+LertaString *lerta_sqlite_parameter_name(int64_t stmt, int64_t place) {
+  const char *name = sqlite3_bind_parameter_name(STMT(stmt), (int)place);
+  return name ? string_of(name, (int)strlen(name)) : NULL;
+}
+
 // The binds take a place from 1 and give SQLite's result code.
 int64_t lerta_sqlite_bind_null(int64_t stmt, int64_t place) {
   return sqlite3_bind_null(STMT(stmt), (int)place);

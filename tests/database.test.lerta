@@ -138,6 +138,100 @@ describe 'query', ->
     assert_throws misuse("two columns named 'a': SELECT 1 AS a, 2 AS a"), ->
       people().query('SELECT 1 AS a, 2 AS a')
 
+describe 'parameters by name', ->
+  test 'take the values of their names, with any of :, @ and $', ->
+    db := people()
+    sql := 'INSERT INTO people (name, height) VALUES (:name, @height)'
+    assert db.execute_named(sql, { 'name': 'cid', 'height': 1.7 }) == 1
+    row := db.query_named('SELECT height FROM people WHERE name = $name', { 'name': 'cid' })[0]
+    assert row.float('height') == 1.7
+
+  test 'take one value for a name written twice', ->
+    row := people().query_named('SELECT :n AS a, :n + 1 AS b', { 'n': 1 })[0]
+    assert row.int('a') == 1
+    assert row.int('b') == 2
+
+  test 'run in a transaction by its handle', ->
+    db := people()
+    await db.transaction((tx) ->
+      tx.execute_named 'DELETE FROM people WHERE name = :name', { 'name': 'ann' }
+      assert
+        tx.query_named('SELECT count(*) AS n FROM people WHERE name = :name', { 'name': 'bob' })[
+          0
+        ].int('n') == 1
+    )
+    assert db.query('SELECT name FROM people')[0].text('name') == 'bob'
+
+  test 'throw for a name without a value', ->
+    assert_throws misuse("no value for parameter 'b': SELECT :a, :b"), ->
+      people().query_named('SELECT :a, :b', { 'a': 1 })
+
+  test 'throw for a value without a name', ->
+    assert_throws misuse("no parameter named 'nmae': SELECT :name"), ->
+      people().query_named('SELECT :name', { 'name': 1, 'nmae': 2 })
+
+  test 'throw for a parameter by place', ->
+    assert_throws misuse('a parameter by place in SQL given by name: SELECT :a, ?'), ->
+      people().query_named('SELECT :a, ?', { 'a': 1 })
+    assert_throws misuse('a parameter by place in SQL given by name: SELECT ?1'), ->
+      people().query_named('SELECT ?1', {})
+
+  test 'take an empty map for SQL without parameters', ->
+    assert people().query_named('SELECT 1 AS one', {})[0].int('one') == 1
+
+  test 'take nil and a Binary', ->
+    row := people().query_named('SELECT :n AS n, :b AS b', { 'n': nil, 'b': b'xy' })[0]
+    assert row.value('n') == nil
+    assert row.blob('b') == b'xy'
+
+  test 'throw for a numbered parameter that leaves places without names', ->
+    assert_throws misuse('a parameter by place in SQL given by name: SELECT :a, ?3'), ->
+      people().query_named('SELECT :a, ?3', { 'a': 1 })
+
+  test 'throw for a numbered parameter before the names', ->
+    assert_throws misuse('a parameter by place in SQL given by name: SELECT ?1, :a'), ->
+      people().query_named('SELECT ?1, :a', { 'a': 1 })
+
+  test 'throw for a value without a name before a name without a value', ->
+    assert_throws misuse("no parameter named 'c': SELECT :a, :b"), ->
+      people().query_named('SELECT :a, :b', { 'a': 1, 'c': 3 })
+
+  test 'throw for one name with two signs', ->
+    assert_throws misuse("parameters ':n' and '$n' of one name: SELECT :n, $n"), ->
+      people().query_named('SELECT :n, $n', { 'n': 1 })
+
+  test 'throw by the database while a transaction is open', ->
+    db := people()
+    await db.transaction((tx) ->
+      assert_throws misuse('a transaction is open'), -> db.execute_named('SELECT :a', { 'a': 1 })
+      assert_throws misuse('a transaction is open'), -> db.query_named('SELECT :a', { 'a': 1 })
+    )
+
+  test 'throw by the handle of a transaction that has ended', ->
+    db := people()
+    var kept: Transaction?
+    await db.transaction((tx) -> kept = tx)
+    ended := misuse('the transaction has ended')
+    assert_throws ended, -> kept!.execute_named('SELECT :a', { 'a': 1 })
+    assert_throws ended, -> kept!.query_named('SELECT :a', { 'a': 1 })
+
+  test 'give a numbered parameter the value of the name at its place', ->
+    row := people().query_named('SELECT :a AS x, ?1 AS y', { 'a': 5 })[0]
+    assert row.int('y') == 5
+
+  test 'throw for a key with its sign as a value without a name', ->
+    assert_throws misuse("no parameter named ':a': SELECT :a"), ->
+      people().query_named('SELECT :a', { ':a': 5 })
+
+  test 'that throw in a transaction roll it back', ->
+    db := people()
+    body := (tx: Transaction): Promise ->
+      tx.execute_named 'DELETE FROM people WHERE name = :name', { 'name': 'ann' }
+      tx.execute_named 'INSERT INTO people (name) VALUES (:name)', { 'name': 'bob' }
+    error := SQLiteError(message: 'UNIQUE constraint failed: people.name', code: 2067)
+    await assert_rejects(error, db.transaction(body))
+    assert db.query('SELECT count(*) AS n FROM people')[0].int('n') == 2
+
 describe 'a row', ->
   row := ->
     sql := "SELECT 1 AS i, 1.5 AS f, 'a' AS s, x'00' AS b, NULL AS n, CAST(x'ff' AS TEXT) AS t"

@@ -1,5 +1,6 @@
-import SQLite, SQLiteError, Value from '../exports'
-import assert_throws, describe, test from 'std:test'
+import SQLite, SQLiteError, Transaction, Value from '../exports'
+import assert_rejects, assert_throws, describe, test from 'std:test'
+import sleep from 'std:time'
 
 people := ->
   db := SQLite.open(':memory:')
@@ -155,3 +156,165 @@ describe 'close', ->
     assert_throws closed, -> db.query('SELECT 1')
     assert_throws closed, -> db.execute('SELECT 1')
     assert_throws closed, -> db.last_insert_id()
+
+describe 'transaction', ->
+  names := (db: SQLite): Value[] ->
+    db.query('SELECT name FROM people ORDER BY id').map((row) -> row['name']).to_array()
+
+  test 'commits what the body did once it ends, awaiting it', ->
+    db := people()
+    await db.transaction((tx) ->
+      tx.execute 'DELETE FROM people WHERE name = ?', ['ann']
+      await sleep(0)
+      assert tx.query('SELECT name FROM people')[0]['name'] == 'bob'
+    )
+    assert names(db) == ['bob']
+
+  test 'rolls back what the body did, and throws again, if the body throws', ->
+    db := people()
+    body := (tx: Transaction): Promise ->
+      tx.execute 'DELETE FROM people WHERE name = ?', ['bob']
+      await sleep(0)
+      tx.execute 'INSERT INTO people (name) VALUES (?)', ['ann']
+    error := SQLiteError(message: 'UNIQUE constraint failed: people.name', code: 2067)
+    await assert_rejects(error, db.transaction(body))
+    assert names(db) == ['ann', 'bob']
+
+  test 'rolls back and throws if the commit fails', ->
+    db := SQLite.open(':memory:')
+    db.execute 'PRAGMA foreign_keys = ON'
+    db.execute 'CREATE TABLE parent (id INTEGER PRIMARY KEY)'
+    db.execute 'CREATE TABLE child (parent INTEGER REFERENCES parent DEFERRABLE INITIALLY DEFERRED)'
+    error := SQLiteError(message: 'FOREIGN KEY constraint failed', code: 787)
+    await assert_rejects(error, db.transaction((tx) -> tx.execute('INSERT INTO child VALUES (1)')))
+    assert db.query('SELECT * FROM child').is_empty()
+
+  test 'leaves no transaction open after it ends', ->
+    db := people()
+    await db.transaction((tx) -> tx.execute('DELETE FROM people'))
+    assert_throws SQLiteError(message: 'cannot commit - no transaction is active', code: 1), ->
+      db.execute('COMMIT')
+
+  test 'runs again after one that threw', ->
+    db := people()
+    await assert_rejects(ValueError('stop'), db.transaction((tx) -> throw ValueError('stop')))
+    await db.transaction((tx) -> tx.execute('DELETE FROM people'))
+    assert names(db).is_empty()
+
+  test 'keeps the database from running statements while it is open', ->
+    db := people()
+    open := misuse('a transaction is open')
+    await db.transaction((tx) ->
+      assert_throws open, -> db.execute('DELETE FROM people')
+      assert_throws open, -> db.query('SELECT 1')
+    )
+    assert names(db) == ['ann', 'bob']
+
+  test 'throws while another is open', ->
+    db := people()
+    await db.transaction((tx) ->
+      await assert_rejects(misuse('a transaction is open'), db.transaction((other) -> pass))
+    )
+
+  test 'gives a handle that throws once it has ended', ->
+    db := people()
+    var kept: Transaction?
+    await db.transaction((tx) -> kept = tx)
+    assert_throws misuse('the transaction has ended'), -> kept!.execute('SELECT 1')
+
+  test 'gives the rowid of the row inserted by its handle', ->
+    db := people()
+    await db.transaction((tx) ->
+      tx.execute 'INSERT INTO people (name) VALUES (?)', ['cid']
+      assert tx.last_insert_id() == 3
+    )
+
+  test 'commits after the body caught the error of a statement of the database', ->
+    db := people()
+    await db.transaction((tx) ->
+      tx.execute 'DELETE FROM people WHERE name = ?', ['ann']
+      try
+        db.execute 'DELETE FROM people'
+      catch _: SQLiteError
+        pass
+    )
+    assert names(db) == ['bob']
+
+  test 'throws on a closed database', ->
+    db := people()
+    db.close()
+    await assert_rejects(misuse('the database is closed'), db.transaction((tx) -> pass))
+
+describe 'a transaction inside another', ->
+  names := (db: SQLite): Value[] ->
+    db.query('SELECT name FROM people ORDER BY id').map((row) -> row['name']).to_array()
+
+  stop := (tx: Transaction): Promise ->
+    tx.execute 'DELETE FROM people'
+    throw ValueError('stop')
+
+  rolled_back_all := (tx: Transaction) ->
+    try
+      await tx.transaction((inner) ->
+        inner.execute 'INSERT OR ROLLBACK INTO people (name) VALUES (?)', ['ann']
+      )
+    catch _: SQLiteError
+      pass
+
+  test 'rolls back alone', ->
+    db := people()
+    await db.transaction((tx) ->
+      tx.execute 'DELETE FROM people WHERE name = ?', ['ann']
+      await assert_rejects(ValueError('stop'), tx.transaction(stop))
+    )
+    assert names(db) == ['bob']
+
+  test 'that commits is rolled back with the outer one', ->
+    db := people()
+    body := (tx: Transaction): Promise ->
+      await tx.transaction((inner) -> inner.execute('DELETE FROM people'))
+      throw ValueError('stop')
+    await assert_rejects(ValueError('stop'), db.transaction(body))
+    assert names(db) == ['ann', 'bob']
+
+  test 'of three levels rolls back the middle one alone', ->
+    db := people()
+    await db.transaction((tx) ->
+      tx.execute 'DELETE FROM people WHERE name = ?', ['ann']
+      middle := (inner: Transaction): Promise ->
+        await inner.transaction((innermost) -> innermost.execute('DELETE FROM people'))
+        throw ValueError('stop')
+      await assert_rejects(ValueError('stop'), tx.transaction(middle))
+    )
+    assert names(db) == ['bob']
+
+  test 'gives a handle that throws once it has ended', ->
+    db := people()
+    var kept: Transaction?
+    await db.transaction((tx) ->
+      await tx.transaction((inner) -> kept = inner)
+      await assert_rejects(misuse('the transaction has ended'), kept!.transaction((other) -> pass))
+    )
+
+  test 'keeps the outer handle from running statements while it is open', ->
+    db := people()
+    await db.transaction((tx) ->
+      await tx.transaction((inner) ->
+        assert_throws misuse('a transaction inside it is open'), -> tx.execute('SELECT 1')
+      )
+    )
+
+  test 'that SQLite rolled back all of makes the outer statements throw', ->
+    db := people()
+    body := (tx: Transaction): Promise ->
+      await rolled_back_all(tx)
+      tx.execute 'DELETE FROM people'
+    await assert_rejects(misuse('the transaction was rolled back'), db.transaction(body))
+    assert names(db) == ['ann', 'bob']
+    await db.transaction((tx) -> tx.execute('DELETE FROM people'))
+    assert names(db).is_empty()
+
+  test 'that SQLite rolled back all of makes the outer one throw as it ends', ->
+    db := people()
+    await assert_rejects(misuse('the transaction was rolled back'), db.transaction(rolled_back_all))
+    assert names(db) == ['ann', 'bob']

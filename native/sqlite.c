@@ -48,6 +48,9 @@ LertaString *lerta_sqlite_error_message(int64_t db) {
   return string_of(message, (int)strlen(message));
 }
 
+// Whether a transaction is open, which SQLite ends by itself on some errors.
+bool lerta_sqlite_in_transaction(int64_t db) { return !sqlite3_get_autocommit(DB(db)); }
+
 int64_t lerta_sqlite_changes(int64_t db) { return sqlite3_changes64(DB(db)); }
 
 int64_t lerta_sqlite_total_changes(int64_t db) { return sqlite3_total_changes64(DB(db)); }

@@ -4,12 +4,18 @@ SQLite for Lerta. The package carries SQLite 3.55.0 (`native/sqlite3`, the publi
 
 ```lerta
 import SQLite from 'sqlite'
+import sleep from 'std:time'
 
 db := SQLite.open('app.db')
 db.execute 'CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY, name TEXT)'
 db.execute 'INSERT INTO people (name) VALUES (?)', ['ann']
 for row in db.query('SELECT id, name FROM people WHERE id >= ?', [1])
-  print "#{row['id']}: #{row['name']}"
+  print "#{row['id'] as Int!}: #{row['name'] as String!}"
+await db.transaction((tx) ->
+  tx.execute 'INSERT INTO people (name) VALUES (?)', ['bob']
+  await sleep(1)
+  tx.execute 'UPDATE people SET name = ? WHERE id = ?', ['cid', tx.last_insert_id()]
+)
 db.close()
 ```
 
@@ -19,8 +25,10 @@ db.close()
 | `db.execute(sql, parameters = []): Int` | Runs one statement and gives the rows it inserted, updated or deleted. |
 | `db.query(sql, parameters = []): Row[]` | Runs one statement and gives its rows. Columns of one name throw: name them apart with `AS`. |
 | `db.last_insert_id(): Int` | The rowid of the last row inserted, or 0. |
+| `db.transaction(body: (Transaction) -> Promise): Promise` | Runs the body, which may await, in a transaction: commits it once the body ends, or rolls it back if the body or the commit throws, and throws again. The body runs its statements by the handle it is given, `tx.execute`, `tx.query`, `tx.last_insert_id` and `tx.transaction`, the last of which is a savepoint that rolls back alone. While it is open, the database's own statements and transactions throw, so that no other code runs inside it; after it ends, the handle's do. If SQLite rolls back all of it, as on `INSERT OR ROLLBACK`, the handle's statements throw rather than run outside it. |
 | `db.close(): void` | Closes the database; the methods throw after it. Without it, the database closes once nothing holds it. |
 | `Value` | `(Int \| Float \| String \| Binary)?`: INTEGER, REAL, TEXT, BLOB or NULL. TEXT that is not UTF-8 is read as `Binary`. |
+| `Transaction` | The handle of an open transaction, as above. |
 | `Row` | `Map<String, Value>`, by column name. |
 | `SQLiteError` | `message` and `code`, SQLite's extended result code, or 21 (`SQLITE_MISUSE`) for a misuse that the package finds: not one statement, a count of parameters that differs, a closed database. |
 

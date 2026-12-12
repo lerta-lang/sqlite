@@ -1,0 +1,62 @@
+# The rows that a query gives, and the values of their columns.
+
+## What SQLite stores: INTEGER, REAL, TEXT, BLOB or NULL. TEXT that is not UTF-8 is read as Binary.
+export type Value = (Int | Float | String | Binary)?
+
+## A row of a query, whose columns are read by their names: NULL is nil, a column of another type
+## than the method's is a CastError, and one that the row does not have a ValueError.
+export class Row
+  args
+    # By the names of the columns, in the order of the query, which a Map keeps.
+    private values: Map<String, Value>
+
+  ## The names of the columns, in the order of the query.
+  names := (): String[] -> @values.keys().to_array()
+
+  ## The column as an Int.
+  int := (name: String): Int? ->
+    value := @value(name)
+    case value
+      when Int then value
+      when nil then nil
+      else throw mismatch(name, value, 'an Int')
+
+  ## The column as a Float, an INTEGER one converted, to the nearest Float beyond 2^53.
+  float := (name: String): Float? ->
+    value := @value(name)
+    case value
+      when Float then value
+      when Int then value.to_float()
+      when nil then nil
+      else throw mismatch(name, value, 'a Float')
+
+  ## The column as a String; TEXT that is not UTF-8 is a Binary, which `blob` reads.
+  text := (name: String): String? ->
+    value := @value(name)
+    case value
+      when String then value
+      when nil then nil
+      else throw mismatch(name, value, 'a String')
+
+  ## The column as a Binary.
+  blob := (name: String): Binary? ->
+    value := @value(name)
+    case value
+      when Binary then value
+      when nil then nil
+      else throw mismatch(name, value, 'a Binary')
+
+  ## The column, of whichever type it is.
+  value := (name: String): Value ->
+    throw ValueError("no column named '#{name}'") unless name in @values
+    @values[name]
+
+mismatch := (name: String, value: Value, expected: String) ->
+  actual :=
+    case value
+      when Int then 'an Int'
+      when Float then 'a Float'
+      when String then 'a String'
+      when Binary then 'a Binary'
+      when nil then 'NULL'
+  CastError("column '#{name}' is #{actual}, not #{expected}")

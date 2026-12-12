@@ -10,7 +10,7 @@ db := SQLite.open('app.db')
 db.execute 'CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY, name TEXT)'
 db.execute 'INSERT INTO people (name) VALUES (?)', ['ann']
 for row in db.query('SELECT id, name FROM people WHERE id >= ?', [1])
-  print "#{row['id'] as Int!}: #{row['name'] as String!}"
+  print "#{row.int('id')!}: #{row.text('name')!}"
 await db.transaction((tx) ->
   tx.execute 'INSERT INTO people (name) VALUES (?)', ['bob']
   await sleep(1)
@@ -29,8 +29,19 @@ db.close()
 | `db.close(): void` | Closes the database; the methods throw after it. Without it, the database closes once nothing holds it. |
 | `Value` | `(Int \| Float \| String \| Binary)?`: INTEGER, REAL, TEXT, BLOB or NULL. TEXT that is not UTF-8 is read as `Binary`. |
 | `Transaction` | The handle of an open transaction, as above. |
-| `Row` | `Map<String, Value>`, by column name. |
+| `Row` | A row of a query, whose columns its methods read by their names, as below. |
 | `SQLiteError` | `message` and `code`, SQLite's extended result code, or 21 (`SQLITE_MISUSE`) for a misuse that the package finds: not one statement, a count of parameters that differs, a closed database. |
+
+A `Row`'s methods:
+
+- `row.int(name)`, `row.float(name)`, `row.text(name)` and `row.blob(name)` give the column as an `Int?`, a `Float?`, a `String?` and a `Binary?`, nil for NULL, so that `!` reads a column that is never NULL.
+  - `float` converts an INTEGER too, to the nearest Float beyond 2^53.
+  - TEXT that is not UTF-8 is a Binary, which `blob` reads.
+- `row.value(name)` gives the column as a `Value`, of whichever type.
+- `row.names()` gives the names of the columns, in the order of the query.
+- A column of another type than the method's is a `CastError`, and one that the row does not have a `ValueError`.
+
+Notes:
 
 - The calls are synchronous: the program waits for SQLite, and for a lock up to `busy_timeout`.
 - SQLite is built without loadable extensions and for one thread, as a Lerta program runs its code on one.

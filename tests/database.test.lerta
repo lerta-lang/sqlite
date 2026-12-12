@@ -15,7 +15,7 @@ misuse := (message: String) -> SQLiteError(message, code: 21)
 
 describe 'SQLite.open', ->
   test 'takes a file: URI', ->
-    assert SQLite.open('file::memory:').query('SELECT 1 AS one')[0]['one'] == 1
+    assert SQLite.open('file::memory:').query('SELECT 1 AS one')[0].int('one') == 1
 
   test 'throws for a file that cannot be opened', ->
     assert_throws SQLiteError(message: 'unable to open database file', code: 14), ->
@@ -50,7 +50,8 @@ describe 'SQLite.open with busy_timeout', ->
 
   test 'of an infinity waits as long as SQLite can', ->
     assert
-      SQLite.open(':memory:', { busy_timeout: INFINITY }).query('SELECT 1 AS one')[0]['one'] == 1
+      SQLite.open(':memory:', { busy_timeout: INFINITY }).query('SELECT 1 AS one')[0].int('one') ==
+        1
 
   test 'throws if it is negative', ->
     assert_throws ValueError('a negative busy_timeout: -1.0'), ->
@@ -95,47 +96,109 @@ describe 'query', ->
   test 'gives the rows by the names of their columns', ->
     rows := people().query('SELECT name, height FROM people ORDER BY id')
     assert rows.length == 2
-    assert rows[0]['name'] == 'ann'
-    assert rows[0]['height'] == 1.6
-    assert rows[1]['height'] == nil
+    assert rows[0].text('name') == 'ann'
+    assert rows[0].float('height') == 1.6
+    assert rows[1].float('height') == nil
 
   test 'gives each type of SQLite as its value', ->
     db := SQLite.open(':memory:')
     row :=
       db.query('SELECT ? AS i, ? AS f, ? AS s, ? AS b, ? AS n', [42, 0.5, 'text', b'bytes', nil])[0]
-    assert row['i'] == 42
-    assert row['f'] == 0.5
-    assert row['s'] == 'text'
-    assert row['b'] == b'bytes'
-    assert row['n'] == nil
+    assert row.int('i') == 42
+    assert row.float('f') == 0.5
+    assert row.text('s') == 'text'
+    assert row.blob('b') == b'bytes'
+    assert row.value('n') == nil
 
   test 'gives the extremes of Int and empty values as they are', ->
     parameters: Value[] = [-9223372036854775807 - 1, 9223372036854775807, '', b'']
     row := SQLite.open(':memory:').query('SELECT ? AS min, ? AS max, ? AS s, ? AS b', parameters)[0]
-    assert row['min'] == -9223372036854775807 - 1
-    assert row['max'] == 9223372036854775807
-    assert row['s'] == ''
-    assert row['b'] == b''
+    assert row.int('min') == -9223372036854775807 - 1
+    assert row.int('max') == 9223372036854775807
+    assert row.text('s') == ''
+    assert row.blob('b') == b''
 
   test 'gives TEXT that is not UTF-8 as Binary', ->
     row := SQLite.open(':memory:').query("SELECT CAST(x'ff' AS TEXT) AS t")[0]
-    assert row['t'] is Binary
+    assert row.value('t') is Binary
 
   test 'gives no rows for a query that matches none', ->
     assert people().query('SELECT * FROM people WHERE id > ?', [9]).is_empty()
 
   test 'takes numbered and named parameters, counted up to the highest', ->
     row := people().query('SELECT ?2 AS b, :x AS x', [1, 2, 3])[0]
-    assert row['b'] == 2
-    assert row['x'] == 3
+    assert row.int('b') == 2
+    assert row.int('x') == 3
 
   test 'gives the rows of INSERT ... RETURNING', ->
     rows := people().query("INSERT INTO people (name) VALUES ('cid') RETURNING id")
-    assert rows[0]['id'] == 3
+    assert rows[0].int('id') == 3
 
   test 'throws for columns of one name', ->
     assert_throws misuse("two columns named 'a': SELECT 1 AS a, 2 AS a"), ->
       people().query('SELECT 1 AS a, 2 AS a')
+
+describe 'a row', ->
+  row := ->
+    sql := "SELECT 1 AS i, 1.5 AS f, 'a' AS s, x'00' AS b, NULL AS n, CAST(x'ff' AS TEXT) AS t"
+    SQLite.open(':memory:').query(sql)[0]
+
+  test 'gives the names of its columns in the order of the query', ->
+    assert row().names() == ['i', 'f', 's', 'b', 'n', 't']
+
+  test 'gives names that the caller may change, each time anew', ->
+    rows := SQLite.open(':memory:').query('SELECT 1 AS b, 2 AS a UNION ALL SELECT 3, 4')
+    names := rows[0].names()
+    names.sort()
+    assert rows[0].names() == ['b', 'a']
+    assert rows[1].names() == ['b', 'a']
+
+  test 'gives each column by the method of its type, and by value', ->
+    r := row()
+    assert r.int('i') == 1
+    assert r.float('f') == 1.5
+    assert r.text('s') == 'a'
+    assert r.blob('b') == b"\0"
+    assert r.value('i') == 1
+    assert r.value('f') == 1.5
+    assert r.value('s') == 'a'
+    assert r.value('b') == b"\0"
+
+  test 'gives an INTEGER column as a Float too', -> assert row().float('i') == 1.0
+
+  test 'gives an INTEGER beyond 2^53 as the nearest Float', ->
+    big := SQLite.open(':memory:').query('SELECT 9007199254740993 AS big')[0]
+    assert big.float('big') == 9007199254740992.0
+
+  test 'gives NULL as nil to every method', ->
+    r := row()
+    assert r.int('n') == nil
+    assert r.float('n') == nil
+    assert r.text('n') == nil
+    assert r.blob('n') == nil
+
+  test 'throws for a column of another type', ->
+    r := row()
+    assert_throws CastError("column 's' is a String, not an Int"), -> r.int('s')
+    assert_throws CastError("column 'f' is a Float, not an Int"), -> r.int('f')
+    assert_throws CastError("column 'b' is a Binary, not a Float"), -> r.float('b')
+    assert_throws CastError("column 'i' is an Int, not a String"), -> r.text('i')
+    assert_throws CastError("column 'f' is a Float, not a String"), -> r.text('f')
+    assert_throws CastError("column 'i' is an Int, not a Binary"), -> r.blob('i')
+
+  test 'gives TEXT that is not UTF-8 to blob, not text', ->
+    r := row()
+    assert r.blob('t')![0] == 255
+    assert_throws CastError("column 't' is a Binary, not a String"), -> r.text('t')
+
+  test 'throws for a column that it does not have', ->
+    r := row()
+    missing := ValueError("no column named 'z'")
+    assert_throws missing, -> r.int('z')
+    assert_throws missing, -> r.float('z')
+    assert_throws missing, -> r.text('z')
+    assert_throws missing, -> r.blob('z')
+    assert_throws missing, -> r.value('z')
 
 describe 'an error', ->
   test 'of SQL carries the message of SQLite', ->
@@ -192,15 +255,15 @@ describe 'close', ->
     assert_throws closed, -> db.last_insert_id()
 
 describe 'transaction', ->
-  names := (db: SQLite): Value[] ->
-    db.query('SELECT name FROM people ORDER BY id').map((row) -> row['name']).to_array()
+  names := (db: SQLite): String?[] ->
+    db.query('SELECT name FROM people ORDER BY id').map((row) -> row.text('name')).to_array()
 
   test 'commits what the body did once it ends, awaiting it', ->
     db := people()
     await db.transaction((tx) ->
       tx.execute 'DELETE FROM people WHERE name = ?', ['ann']
       await sleep(0)
-      assert tx.query('SELECT name FROM people')[0]['name'] == 'bob'
+      assert tx.query('SELECT name FROM people')[0].text('name') == 'bob'
     )
     assert names(db) == ['bob']
 
@@ -280,8 +343,8 @@ describe 'transaction', ->
     await assert_rejects(misuse('the database is closed'), db.transaction((tx) -> pass))
 
 describe 'a transaction inside another', ->
-  names := (db: SQLite): Value[] ->
-    db.query('SELECT name FROM people ORDER BY id').map((row) -> row['name']).to_array()
+  names := (db: SQLite): String?[] ->
+    db.query('SELECT name FROM people ORDER BY id').map((row) -> row.text('name')).to_array()
 
   stop := (tx: Transaction): Promise ->
     tx.execute 'DELETE FROM people'

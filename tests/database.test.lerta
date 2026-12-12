@@ -1,0 +1,157 @@
+import SQLite, SQLiteError, Value from '../exports'
+import assert_throws, describe, test from 'std:test'
+
+people := ->
+  db := SQLite.open(':memory:')
+  db.execute 'CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT UNIQUE, height REAL)'
+  db.execute 'INSERT INTO people (name, height) VALUES (?, ?)', ['ann', 1.6]
+  db.execute 'INSERT INTO people (name, height) VALUES (?, ?)', ['bob', nil]
+  db
+
+misuse := (message: String) -> SQLiteError(message, code: 21)
+
+describe 'SQLite.open', ->
+  test 'takes a file: URI', ->
+    assert SQLite.open('file::memory:').query('SELECT 1 AS one')[0]['one'] == 1
+
+  test 'throws for a file that cannot be opened', ->
+    assert_throws SQLiteError(message: 'unable to open database file', code: 14), ->
+      SQLite.open('/nonexistent/directory/db.sqlite')
+
+  test 'throws for a path with a NUL', ->
+    assert_throws misuse("a path with a NUL: a\0b"), -> SQLite.open("a\0b")
+
+describe 'execute', ->
+  test 'gives the number of rows changed', ->
+    assert people().execute('UPDATE people SET height = ?', [1.7]) == 2
+
+  test 'gives 0 for a statement that changes no rows', ->
+    db := people()
+    assert db.execute('SELECT * FROM people') == 0
+    assert db.execute('CREATE TABLE other (a)') == 0
+
+  test 'counts no rows that a trigger changes', ->
+    db := people()
+    db.execute 'CREATE TABLE log (name TEXT)'
+    db.execute
+      'CREATE TRIGGER logged AFTER UPDATE ON people BEGIN INSERT INTO log VALUES (new.name); END'
+    assert db.execute("UPDATE people SET height = 2 WHERE name = 'ann'") == 1
+
+  test 'gives 0 where SQLite would otherwise keep the count of the statement before', ->
+    db := people()
+    assert db.execute('CREATE TABLE copy AS SELECT * FROM people') == 0
+    assert db.execute('INSERT INTO copy SELECT * FROM people WHERE id > 9') == 0
+    db.execute 'CREATE VIEW names AS SELECT name FROM people'
+    db.execute 'CREATE TRIGGER renamed INSTEAD OF UPDATE ON names BEGIN SELECT 1; END'
+    assert db.execute("UPDATE names SET name = 'x'") == 0
+
+  test 'takes a statement ended by a semicolon and a comment', ->
+    assert people().execute('DELETE FROM people; -- all') == 2
+
+describe 'last_insert_id', ->
+  test 'gives the rowid of the row inserted', ->
+    db := people()
+    db.execute 'INSERT INTO people (name) VALUES (?)', ['cid']
+    assert db.last_insert_id() == 3
+
+  test 'gives 0 before any insert', -> assert SQLite.open(':memory:').last_insert_id() == 0
+
+describe 'query', ->
+  test 'gives the rows by the names of their columns', ->
+    rows := people().query('SELECT name, height FROM people ORDER BY id')
+    assert rows.length == 2
+    assert rows[0]['name'] == 'ann'
+    assert rows[0]['height'] == 1.6
+    assert rows[1]['height'] == nil
+
+  test 'gives each type of SQLite as its value', ->
+    db := SQLite.open(':memory:')
+    row :=
+      db.query('SELECT ? AS i, ? AS f, ? AS s, ? AS b, ? AS n', [42, 0.5, 'text', b'bytes', nil])[0]
+    assert row['i'] == 42
+    assert row['f'] == 0.5
+    assert row['s'] == 'text'
+    assert row['b'] == b'bytes'
+    assert row['n'] == nil
+
+  test 'gives the extremes of Int and empty values as they are', ->
+    parameters: Value[] = [-9223372036854775807 - 1, 9223372036854775807, '', b'']
+    row := SQLite.open(':memory:').query('SELECT ? AS min, ? AS max, ? AS s, ? AS b', parameters)[0]
+    assert row['min'] == -9223372036854775807 - 1
+    assert row['max'] == 9223372036854775807
+    assert row['s'] == ''
+    assert row['b'] == b''
+
+  test 'gives TEXT that is not UTF-8 as Binary', ->
+    row := SQLite.open(':memory:').query("SELECT CAST(x'ff' AS TEXT) AS t")[0]
+    assert row['t'] is Binary
+
+  test 'gives no rows for a query that matches none', ->
+    assert people().query('SELECT * FROM people WHERE id > ?', [9]).is_empty()
+
+  test 'takes numbered and named parameters, counted up to the highest', ->
+    row := people().query('SELECT ?2 AS b, :x AS x', [1, 2, 3])[0]
+    assert row['b'] == 2
+    assert row['x'] == 3
+
+  test 'gives the rows of INSERT ... RETURNING', ->
+    rows := people().query("INSERT INTO people (name) VALUES ('cid') RETURNING id")
+    assert rows[0]['id'] == 3
+
+  test 'throws for columns of one name', ->
+    assert_throws misuse("two columns named 'a': SELECT 1 AS a, 2 AS a"), ->
+      people().query('SELECT 1 AS a, 2 AS a')
+
+describe 'an error', ->
+  test 'of SQL carries the message of SQLite', ->
+    assert_throws SQLiteError(message: 'no such table: nobody', code: 1), ->
+      people().query('SELECT * FROM nobody')
+
+  test 'of a constraint carries its extended code', ->
+    assert_throws SQLiteError(message: 'UNIQUE constraint failed: people.name', code: 2067), ->
+      people().execute('INSERT INTO people (name) VALUES (?)', ['ann'])
+
+  test 'while stepping carries the message of SQLite', ->
+    assert_throws SQLiteError(message: 'integer overflow', code: 1), ->
+      people().query('SELECT abs(-9223372036854775808)')
+
+  test 'of more than one statement', ->
+    assert_throws misuse('not one statement: SELECT 1; SELECT 2'), ->
+      people().query('SELECT 1; SELECT 2')
+
+  test 'of more than one statement, the second of which would fail', ->
+    sql := 'CREATE TABLE t (a); INSERT INTO t VALUES (1)'
+    assert_throws misuse('not one statement: ' + sql), -> SQLite.open(':memory:').execute(sql)
+
+  test 'of more than one statement, the second of which is not SQL', ->
+    assert_throws misuse('not one statement: SELECT 1; SELEC'), ->
+      people().query('SELECT 1; SELEC')
+
+  test 'of a write to a database opened to read only', ->
+    db := SQLite.open('file:readonly?mode=ro&vfs=memdb')
+    assert_throws SQLiteError(message: 'attempt to write a readonly database', code: 8), ->
+      db.execute('CREATE TABLE t (a)')
+
+  test 'of no statement', -> assert_throws(misuse('not one statement: '), -> people().execute(''))
+
+  test 'of SQL with a NUL, which would hide the rest', ->
+    sql := "DELETE FROM people\0; DROP TABLE people"
+    assert_throws misuse('SQL with a NUL: ' + sql), -> people().execute(sql)
+
+  test 'of too few parameters', ->
+    assert_throws misuse('parameters: 2 taken, 1 given: SELECT ?, ?'), ->
+      people().query('SELECT ?, ?', [1])
+
+  test 'of too many parameters', ->
+    assert_throws misuse('parameters: 1 taken, 2 given: SELECT ?'), ->
+      people().query('SELECT ?', [1, 2])
+
+describe 'close', ->
+  test 'makes every method throw, and closing again does nothing', ->
+    db := people()
+    db.close()
+    db.close()
+    closed := misuse('the database is closed')
+    assert_throws closed, -> db.query('SELECT 1')
+    assert_throws closed, -> db.execute('SELECT 1')
+    assert_throws closed, -> db.last_insert_id()

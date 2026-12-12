@@ -1,0 +1,2 @@
+linked_files: ['native/sqlite.c', 'native/sqlite3/sqlite3.c']
+c_flags: ['-DSQLITE_OMIT_LOAD_EXTENSION', '-DSQLITE_DQS=0', '-DSQLITE_THREADSAFE=0']

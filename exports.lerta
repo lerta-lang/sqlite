@@ -1,0 +1,170 @@
+# SQLite, of native/sqlite3, through native/sqlite.c, whose handles are Ints.
+extern lerta_sqlite_open: (String) -> Int
+extern lerta_sqlite_close: (Int) -> void
+extern lerta_sqlite_error_code: (Int) -> Int
+extern lerta_sqlite_error_message: (Int) -> String
+extern lerta_sqlite_changes: (Int) -> Int
+extern lerta_sqlite_total_changes: (Int) -> Int
+extern lerta_sqlite_last_insert_id: (Int) -> Int
+extern lerta_sqlite_prepare: (Int, String) -> Int
+extern lerta_sqlite_finalize: (Int) -> void
+extern lerta_sqlite_parameter_count: (Int) -> Int
+extern lerta_sqlite_bind_null: (Int, Int) -> Int
+extern lerta_sqlite_bind_int: (Int, Int, Int) -> Int
+extern lerta_sqlite_bind_float: (Int, Int, Float) -> Int
+extern lerta_sqlite_bind_text: (Int, Int, String) -> Int
+extern lerta_sqlite_bind_blob: (Int, Int, Binary) -> Int
+extern lerta_sqlite_step: (Int) -> Int
+extern lerta_sqlite_column_count: (Int) -> Int
+extern lerta_sqlite_column_name: (Int, Int) -> String
+extern lerta_sqlite_column_type: (Int, Int) -> Int
+extern lerta_sqlite_column_int: (Int, Int) -> Int
+extern lerta_sqlite_column_float: (Int, Int) -> Float
+extern lerta_sqlite_column_text: (Int, Int) -> String?
+extern lerta_sqlite_column_blob: (Int, Int) -> Binary
+
+# SQLite's result codes and column types that the module reads.
+OK := 0
+NOMEM := 7
+MISUSE := 21
+ROW := 100
+DONE := 101
+INTEGER := 1
+FLOAT := 2
+TEXT := 3
+BLOB := 4
+
+## What SQLite stores: INTEGER, REAL, TEXT, BLOB or NULL. TEXT that is not UTF-8 is read as Binary.
+export type Value = (Int | Float | String | Binary)?
+
+## A row of a query, by the names of its columns.
+export type Row = Map<String, Value>
+
+## What SQLite fails with: its extended result code, as 2067 of a UNIQUE constraint, and its
+## message.
+export struct SQLiteError: Error
+  message: String
+  code: Int
+
+# The database, closed once nothing holds it, and the statements, finalized so.
+class Connection
+  args
+    private pointer: Int
+  deinit := -> lerta_sqlite_close @pointer
+
+class Statement
+  args
+    private pointer: Int
+  deinit := -> lerta_sqlite_finalize @pointer
+
+## A database, as `SQLite.open` gives one.
+export class SQLite
+  args
+    private var connection: Connection?
+
+  ## Opens the database of the file at `path`, which it creates if there is none; `':memory:'` opens
+  ## one in memory, and a `file:` URI as SQLite takes it.
+  static open := (path: String): SQLite ->
+    pointer := lerta_sqlite_open(path)
+    if pointer == -1
+      throw SQLiteError(message: 'a path with a NUL: ' + path, code: MISUSE)
+    if pointer == 0
+      throw SQLiteError(message: 'out of memory', code: NOMEM)
+    database := SQLite(connection: Connection(pointer))
+    throw error_of(pointer) unless lerta_sqlite_error_code(pointer) == OK
+    database
+
+  ## Runs one statement with its `?` parameters, and gives the number of rows that it inserted,
+  ## updated or deleted.
+  execute := (sql: String, parameters: Value[] = []): Int ->
+    statement := @prepare(sql, parameters)
+
+    # changes keeps the count of the last INSERT, UPDATE or DELETE through other statements.
+    before := lerta_sqlite_total_changes(@pointer())
+    while @step(statement)
+      pass
+    lerta_sqlite_total_changes(@pointer()) == before then 0 else lerta_sqlite_changes(@pointer())
+
+  ## Runs one statement with its `?` parameters, and gives the rows that it gives. Columns of one
+  ## name, as `a.id` and `b.id` of a join, throw: `AS` names them apart.
+  query := (sql: String, parameters: Value[] = []): Row[] ->
+    statement := @prepare(sql, parameters)
+    names: String[]
+    for column in 0..lerta_sqlite_column_count(statement.pointer)
+      name := lerta_sqlite_column_name(statement.pointer, column)
+      if name in names
+        throw SQLiteError(message: "two columns named '#{name}': #{sql}", code: MISUSE)
+      names.push name
+    rows: Row[]
+    while @step(statement)
+      row: Row = {}
+      for name at column in names
+        row[name] = value_of(statement, column)
+      rows.push row
+    rows
+
+  ## The rowid of the last row that an INSERT added, or 0 if none has.
+  last_insert_id := (): Int -> lerta_sqlite_last_insert_id(@pointer())
+
+  ## Closes the database, after which its methods throw. Closing it again does nothing.
+  close := (): void -> @connection = nil
+
+  private
+    pointer := ->
+      connection :=
+        @connection else throw SQLiteError(message: 'the database is closed', code: MISUSE)
+      connection.pointer
+
+    prepare := (sql: String, parameters: Value[]) ->
+      pointer := lerta_sqlite_prepare(@pointer(), sql)
+      if pointer == -1
+        throw SQLiteError(message: 'not one statement: ' + sql, code: MISUSE)
+      if pointer == -2
+        throw SQLiteError(message: 'SQL with a NUL: ' + sql, code: MISUSE)
+      throw @error() if pointer == 0
+      statement := Statement(pointer)
+      count := lerta_sqlite_parameter_count(pointer)
+      unless parameters.length == count
+        throw SQLiteError(
+          message: "parameters: #{count} taken, #{parameters.length} given: #{sql}"
+          code: MISUSE
+        )
+      for value at index in parameters
+        @check bind(pointer, index + 1, value)
+      statement
+
+    # Whether the statement gives a row; false once it is done.
+    step := (statement: Statement) ->
+      code := lerta_sqlite_step(statement.pointer)
+      return true if code == ROW
+      @check code unless code == DONE
+      false
+
+    check := (code: Int): void -> throw @error() unless code == OK
+
+    error := -> error_of(@pointer())
+
+bind := (statement: Int, place: Int, value: Value) ->
+  case value
+    when Int then lerta_sqlite_bind_int(statement, place, value)
+    when Float then lerta_sqlite_bind_float(statement, place, value)
+    when String then lerta_sqlite_bind_text(statement, place, value)
+    when Binary then lerta_sqlite_bind_blob(statement, place, value)
+    when nil then lerta_sqlite_bind_null(statement, place)
+
+error_of := (pointer: Int): SQLiteError ->
+  { message: lerta_sqlite_error_message(pointer), code: lerta_sqlite_error_code(pointer) }
+
+value_of := (statement: Statement, column: Int): Value ->
+  pointer := statement.pointer
+  case lerta_sqlite_column_type(pointer, column)
+    when INTEGER then lerta_sqlite_column_int(pointer, column)
+    when FLOAT then lerta_sqlite_column_float(pointer, column)
+    when TEXT then text_of(pointer, column)
+    when BLOB then lerta_sqlite_column_blob(pointer, column)
+    else nil
+
+text_of := (statement: Int, column: Int): Value ->
+  text := lerta_sqlite_column_text(statement, column) else return
+    lerta_sqlite_column_blob(statement, column)
+  text

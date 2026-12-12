@@ -5,6 +5,7 @@ import Row, Value from './row'
 
 extern lerta_sqlite_prepare: (Int, String) -> Int
 extern lerta_sqlite_finalize: (Int) -> void
+extern lerta_sqlite_reset: (Int) -> void
 extern lerta_sqlite_parameter_count: (Int) -> Int
 extern lerta_sqlite_parameter_name: (Int, Int) -> String?
 extern lerta_sqlite_bind_null: (Int, Int) -> Int
@@ -38,7 +39,9 @@ export class Statement
     private
       connection: Connection
       pointer: Int
-      sql: String
+
+    ## The SQL that it was prepared of.
+    sql: String
   deinit := (): void -> lerta_sqlite_finalize @pointer
 
   ## The one statement of `sql`, with its parameters.
@@ -49,11 +52,18 @@ export class Statement
     throw misuse('SQL with a NUL: ' + sql) if pointer == -2
     throw error_of(database) if pointer == 0
     statement := Statement(connection, pointer, sql)
-    if parameters is Value[]
-      statement.bind_by_place parameters
-    else
-      statement.bind_by_name parameters
+    statement.bind_all parameters
     statement
+
+  ## Itself ready to run again from its start, without its parameters.
+  reset := (): void -> lerta_sqlite_reset @pointer
+
+  ## Binds its parameters, after `reset`.
+  bind_all := (parameters: Parameters): void ->
+    if parameters is Value[]
+      @bind_by_place parameters
+    else
+      @bind_by_name parameters
 
   ## Runs it to its end.
   run := (): void ->
@@ -65,7 +75,11 @@ export class Statement
 
   ## Its rows, each read as it is asked for, after `check`. Two columns of one name throw.
   each := (check: () -> void): Iter<Row> ->
-    names := @column_names()
+    # Read before the first step, so that two of one name throw before it writes, and again after
+    # it, as it prepares the statement again if the schema has changed since, and `*` then names
+    # other columns.
+    var names = @column_names()
+    var started = false
 
     # A row read that `next` has not given yet.
     var pending = false
@@ -77,7 +91,11 @@ export class Statement
       return false if done
       check()
       done = true
-      pending = @step()
+      stepped := @step()
+      unless started
+        started = true
+        names = @column_names()
+      pending = stepped
       done = not pending
       pending
     next := ->

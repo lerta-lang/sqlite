@@ -1,0 +1,60 @@
+# The statements that a database keeps, so that one of the same SQL runs again without being
+# prepared again.
+import Connection from './connection'
+import Row from './row'
+import Parameters, Statement from './statement'
+
+## The statements of a database that have run to their end, kept by their SQL up to `capacity`,
+## the least recently used dropped first.
+export class StatementCache
+  args
+    connection: Connection
+    private capacity: Int
+
+  # In the order of their use, as a key removed and added again counts as new.
+  private statements: Map<String, Statement> = {}
+
+  ## Runs the statement of `sql` to its end.
+  run := (sql: String, parameters: Parameters): void ->
+    statement := @take(sql, parameters)
+    statement.run()
+    @keep statement
+
+  ## Runs the statement of `sql` to its end, and gives its rows.
+  rows := (sql: String, parameters: Parameters): Row[] ->
+    statement := @take(sql, parameters)
+    rows := statement.rows()
+    @keep statement
+    rows
+
+  ## The rows of the statement of `sql`, each read as it is asked for, after `check`; the statement
+  ## is kept once the last is read.
+  each := (sql: String, parameters: Parameters, check: () -> void): Iter<Row> ->
+    statement := @take(sql, parameters)
+    rows := statement.each(check)
+    var kept = false
+    has_next := ->
+      more := rows.has_next()
+      if not more and not kept
+        kept = true
+        @keep statement
+      more
+    next := ->
+      throw IterError('next past the end of an Iter') unless has_next()
+      rows.next()
+    { has_next, next }
+
+  ## The statement of `sql` with its parameters, the one kept or else a new one, which the cache
+  ## gives to no other use until it is kept again.
+  take := (sql: String, parameters: Parameters): Statement ->
+    statement := @statements[sql] else return Statement.prepare(@connection, sql, parameters)
+    @statements.remove sql
+    statement.bind_all parameters
+    statement
+
+  ## Keeps a statement that has run to its end, without its parameters.
+  keep := (statement: Statement): void ->
+    statement.reset()
+    @statements.remove statement.sql
+    @statements[statement.sql] = statement
+    @statements.remove @statements.keys().next() while @statements.length > @capacity

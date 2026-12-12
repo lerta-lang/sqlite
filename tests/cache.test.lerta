@@ -1,0 +1,51 @@
+import StatementCache from '../src/cache'
+import Connection from '../src/connection'
+import Value from '../src/row'
+import describe, test from 'std:test'
+
+extern lerta_sqlite_open: (String) -> Int
+
+NONE: Value[]
+
+# The parameters of one value, as the parameters of a cache's statements are of a union.
+of := (value: Value): Value[] -> [value]
+
+cache_of := (capacity: Int) ->
+  StatementCache(capacity, connection: Connection(lerta_sqlite_open(':memory:')))
+
+ran := (cache: StatementCache, sql: String) ->
+  statement := cache.take(sql, NONE)
+  statement.run()
+  statement
+
+describe 'StatementCache', ->
+  test 'gives a statement kept again, with the parameters given now', ->
+    cache := cache_of(2)
+    statement := cache.take('SELECT ? AS a', of(1))
+    assert statement.rows()[0].int('a') == 1
+    cache.keep statement
+    again := cache.take('SELECT ? AS a', of(2))
+    assert again == statement
+    assert again.rows()[0].int('a') == 2
+
+  test 'gives a statement taken to no other use until it is kept', ->
+    cache := cache_of(2)
+    statement := ran(cache, 'SELECT 1')
+    assert cache.take('SELECT 1', NONE) != statement
+
+  test 'drops the least recently used beyond its capacity', ->
+    cache := cache_of(2)
+    a := ran(cache, 'SELECT 1')
+    b := ran(cache, 'SELECT 2')
+    cache.keep a
+    cache.keep b
+    cache.keep cache.take('SELECT 1', NONE)
+    cache.keep ran(cache, 'SELECT 3')
+    assert cache.take('SELECT 1', NONE) == a
+    assert cache.take('SELECT 2', NONE) != b
+
+  test 'of capacity 0 keeps none', ->
+    cache := cache_of(0)
+    statement := ran(cache, 'SELECT 1')
+    cache.keep statement
+    assert cache.take('SELECT 1', NONE) != statement

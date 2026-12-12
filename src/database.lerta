@@ -1,8 +1,9 @@
 # The database and its transactions.
 import error_of, misuse, NOMEM, OK, SQLiteError from './error'
+import StatementCache from './cache'
 import Connection from './connection'
 import Row, Value from './row'
-import Parameters, Statement from './statement'
+import Parameters from './statement'
 
 # SQLite, of native/sqlite3, through native/sqlite.c, whose handles are Ints.
 extern lerta_sqlite_open: (String) -> Int
@@ -17,7 +18,7 @@ NO_VALUES: Value[]
 ## A database, as `SQLite.open` gives one.
 export class SQLite
   args
-    private var connection: Connection?
+    private var statements: StatementCache?
 
   # The innermost transaction open, whose handle alone runs statements meanwhile.
   private var current: Transaction?
@@ -25,14 +26,17 @@ export class SQLite
   ## Opens the database of the file at `path`, which it creates if there is none; `':memory:'` opens
   ## one in memory, and a `file:` URI as SQLite takes it. A statement that finds the database locked
   ## by another connection waits up to `busy_timeout` seconds for it, the program with it, before it
-  ## throws.
-  static open := (path: String, { busy_timeout: Float = 5.0 }): SQLite ->
+  ## throws. It keeps up to `statement_cache` statements that have run to their end, by their SQL,
+  ## so that one of the same SQL runs again without being prepared again.
+  static open := (path: String, { busy_timeout: Float = 5.0, statement_cache: Int = 16 }): SQLite ->
     throw ValueError("a negative busy_timeout: #{busy_timeout}") if busy_timeout < 0
+    throw ValueError("a negative statement_cache: #{statement_cache}") if statement_cache < 0
     pointer := lerta_sqlite_open(path)
     throw misuse('a path with a NUL: ' + path) if pointer == -1
     if pointer == 0
       throw SQLiteError(message: 'out of memory', code: NOMEM)
-    database := SQLite(connection: Connection(pointer))
+    database :=
+      SQLite(statements: StatementCache(connection: Connection(pointer), capacity: statement_cache))
     error := error_of(pointer)
     throw error unless error.code == OK
     lerta_sqlite_busy_timeout pointer, busy_timeout
@@ -86,12 +90,12 @@ export class SQLite
     await @run_transaction(body, nil)
 
   ## Closes the database, after which its methods throw. Closing it again does nothing.
-  close := (): void -> @connection = nil
+  close := (): void -> @statements = nil
 
   private
-    open_connection := -> @connection else throw misuse('the database is closed')
+    open_statements := -> @statements else throw misuse('the database is closed')
 
-    pointer := -> @open_connection().pointer
+    pointer := -> @open_statements().connection.pointer
 
     check_no_transaction := (): void -> throw misuse('a transaction is open') if @current
 
@@ -131,20 +135,20 @@ export class SQLite
           pass
 
     changes_of := (sql: String, parameters: Parameters = NO_VALUES): Int ->
-      statement := Statement.prepare(@open_connection(), sql, parameters)
+      statements := @open_statements()
 
       # changes keeps the count of the last INSERT, UPDATE or DELETE through other statements.
       before := lerta_sqlite_total_changes(@pointer())
-      statement.run()
+      statements.run sql, parameters
       lerta_sqlite_total_changes(@pointer()) == before then 0 else lerta_sqlite_changes(@pointer())
 
     rows_of := (sql: String, parameters: Parameters): Row[] ->
-      Statement.prepare(@open_connection(), sql, parameters).rows()
+      @open_statements().rows(sql, parameters)
 
     # The statement's rows, each read after `check`, which throws once the database's statements
     # would.
     each_of := (sql: String, parameters: Parameters, check: () -> void): Iter<Row> ->
-      Statement.prepare(@open_connection(), sql, parameters).each(check)
+      @open_statements().each(sql, parameters, check)
 
 ## The handle of an open transaction, as `SQLite.transaction` gives its body, which runs the
 ## statements of the transaction. Once it has ended, or while one inside it is open, its methods

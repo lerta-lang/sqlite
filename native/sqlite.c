@@ -94,6 +94,13 @@ int64_t lerta_sqlite_prepare(int64_t db, const LertaString *sql) {
 
 void lerta_sqlite_finalize(int64_t stmt) { sqlite3_finalize(STMT(stmt)); }
 
+// It drops the values bound, which a kept statement would hold on to. sqlite3_reset repeats the
+// error of the last step, which the caller has thrown already.
+void lerta_sqlite_reset(int64_t stmt) {
+  sqlite3_reset(STMT(stmt));
+  sqlite3_clear_bindings(STMT(stmt));
+}
+
 int64_t lerta_sqlite_parameter_count(int64_t stmt) {
   return sqlite3_bind_parameter_count(STMT(stmt));
 }

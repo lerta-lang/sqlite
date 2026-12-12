@@ -21,7 +21,7 @@ db.close()
 
 | Name | |
 |---|---|
-| `SQLite.open(path: String, { busy_timeout: Float = 5.0 }): SQLite` | Opens the file, creating it if there is none; `':memory:'` and `file:` URIs as SQLite takes them. A statement that finds the database locked by another connection waits up to `busy_timeout` seconds, then throws `SQLiteError` 5 (`SQLITE_BUSY`). |
+| `SQLite.open(path: String, { busy_timeout: Float = 5.0, statement_cache: Int = 16 }): SQLite` | Opens the file, creating it if there is none; `':memory:'` and `file:` URIs as SQLite takes them. A statement that finds the database locked by another connection waits up to `busy_timeout` seconds, then throws `SQLiteError` 5 (`SQLITE_BUSY`). Up to `statement_cache` statements that have run to their end are kept by their SQL, the least recently used dropped first, so that one of the same SQL runs again without being prepared again; 0 keeps none. |
 | `db.execute(sql, parameters = []): Int` | Runs one statement and gives the rows it inserted, updated or deleted. |
 | `db.query(sql, parameters = []): Row[]` | Runs one statement and gives its rows. Columns of one name throw: name them apart with `AS`. |
 | `db.execute_named(sql, parameters: Map<String, Value>): Int`, `db.query_named(sql, parameters: Map<String, Value>): Row[]` | As `execute` and `query`, with the parameters by name, for `:name`, `@name` and `$name`, whose keys leave out the `:`, `@` or `$`: `db.query_named('SELECT * FROM people WHERE name = :name', { 'name': 'ann' })`. A name without a value, a value without a name, one name with two signs, a `?`, or a `?N` at a place without a name throws; a `?N` takes the value of the name at its place, as in SQLite. |

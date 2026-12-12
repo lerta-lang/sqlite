@@ -30,7 +30,7 @@ describe 'SQLite.open with busy_timeout', ->
   seconds_to_fail := (busy_timeout: Float) ->
     dir := make_temp_dir()
     holder := SQLite.open("#{dir}/db.sqlite")
-    db := SQLite.open("#{dir}/db.sqlite", { busy_timeout })
+    db := SQLite.open("#{dir}/db.sqlite", busy_timeout: busy_timeout)
     try
       holder.execute 'CREATE TABLE t (a)'
       holder.execute 'BEGIN IMMEDIATE'
@@ -50,12 +50,88 @@ describe 'SQLite.open with busy_timeout', ->
 
   test 'of an infinity waits as long as SQLite can', ->
     assert
-      SQLite.open(':memory:', { busy_timeout: INFINITY }).query('SELECT 1 AS one')[0].int('one') ==
-        1
+      SQLite.open(':memory:', busy_timeout: INFINITY).query('SELECT 1 AS one')[0].int('one') == 1
 
   test 'throws if it is negative', ->
     assert_throws ValueError('a negative busy_timeout: -1.0'), ->
-      SQLite.open(':memory:', { busy_timeout: -1 })
+      SQLite.open(':memory:', busy_timeout: -1)
+
+describe 'SQLite.open with statement_cache', ->
+  test 'runs a statement again with the parameters given now', ->
+    for statement_cache in [0, 16]
+      db := SQLite.open(':memory:', statement_cache: statement_cache)
+      assert db.query('SELECT ? AS a', [1])[0].int('a') == 1
+      assert db.query('SELECT ? AS a', [2])[0].int('a') == 2
+      assert db.query_named('SELECT :a AS a', { 'a': 3 })[0].int('a') == 3
+
+  test 'runs a statement that failed again from its start', ->
+    name := 'CASE id WHEN 2 THEN abs(-9223372036854775808) ELSE name END AS name'
+    db := people()
+    for _ in 0..2
+      assert_throws SQLiteError(message: 'integer overflow', code: 1), ->
+        db.query("SELECT #{name} FROM people ORDER BY id")
+
+  test 'runs a statement of an Iter left partly read apart from it', ->
+    db := people()
+    sql := 'SELECT name FROM people ORDER BY id'
+    rows := db.each(sql)
+    assert rows.next().text('name') == 'ann'
+    assert db.query(sql).length == 2
+    assert rows.next().text('name') == 'bob'
+    assert db.query(sql).length == 2
+
+  test 'gives the number of rows changed by a statement run again', ->
+    db := people()
+    insert := 'INSERT INTO people (name) VALUES (?)'
+    assert db.execute(insert, ['cid']) == 1
+    assert db.execute(insert, ['dan']) == 1
+    assert db.execute('SELECT 1') == 0
+    assert db.execute('SELECT 1') == 0
+    assert db.execute('DELETE FROM people WHERE name = ?', ['cid']) == 1
+    assert db.execute(insert, ['eve']) == 1
+
+  test 'runs a statement again after parameters that it threw for', ->
+    db := people()
+    sql := 'SELECT ? AS a'
+    assert db.query(sql, [1])[0].int('a') == 1
+    assert_throws misuse('parameters: 1 taken, 0 given: SELECT ? AS a'), -> db.query(sql)
+    assert db.query(sql, [2])[0].int('a') == 2
+
+  test 'runs a statement by name again after parameters that it threw for', ->
+    db := people()
+    sql := 'SELECT :a AS a'
+    assert db.query_named(sql, { 'a': 1 })[0].int('a') == 1
+    assert_throws misuse("no parameter named 'b': SELECT :a AS a"), ->
+      db.query_named(sql, { 'b': 1 })
+    assert db.query_named(sql, { 'a': 2 })[0].int('a') == 2
+
+  test 'runs a statement of an Iter read to its end again, which the Iter then leaves alone', ->
+    db := people()
+    sql := 'SELECT name FROM people ORDER BY id'
+    rows := db.each(sql)
+    assert rows.count() == 2
+    assert db.query(sql).length == 2
+
+  test 'runs a statement again after the table changes', ->
+    db := people()
+    sql := 'SELECT * FROM people WHERE id = 1'
+    assert db.query(sql)[0].names() == ['id', 'name', 'height']
+    db.execute 'ALTER TABLE people ADD COLUMN age INTEGER'
+    assert db.query(sql)[0].names() == ['id', 'name', 'height', 'age']
+
+  test 'runs the statements of transactions again', ->
+    db := people()
+    for name in ['cid', 'dan']
+      await db.transaction((tx) ->
+        await tx.transaction((inner) ->
+          inner.execute 'INSERT INTO people (name) VALUES (?)', [name]
+        )
+      )
+    assert db.query('SELECT name FROM people').length == 4
+
+  test 'throws if it is negative', ->
+    assert_throws ValueError('a negative statement_cache: -1'), ->
+      SQLite.open(':memory:', statement_cache: -1)
 
 describe 'execute', ->
   test 'gives the number of rows changed', ->
@@ -137,6 +213,13 @@ describe 'query', ->
   test 'throws for columns of one name', ->
     assert_throws misuse("two columns named 'a': SELECT 1 AS a, 2 AS a"), ->
       people().query('SELECT 1 AS a, 2 AS a')
+    assert_throws misuse("two columns named 'a': SELECT 1 AS a, 2 AS a WHERE 0"), ->
+      people().query('SELECT 1 AS a, 2 AS a WHERE 0')
+    db := people()
+    assert_throws
+      misuse("two columns named 'a': INSERT INTO people (name) VALUES (1) RETURNING 1 AS a, 2 AS a")
+      -> db.query('INSERT INTO people (name) VALUES (1) RETURNING 1 AS a, 2 AS a')
+    assert db.query('SELECT name FROM people').length == 2
 
 describe 'parameters by name', ->
   test 'take the values of their names, with any of :, @ and $', ->

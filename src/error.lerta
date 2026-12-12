@@ -1,0 +1,21 @@
+# What the package throws for SQLite's errors and for its own misuse.
+
+# SQLite's result codes that the package reads.
+export OK := 0
+export NOMEM := 7
+MISUSE := 21
+
+## What SQLite fails with: its extended result code, as 2067 of a UNIQUE constraint, and its
+## message.
+export struct SQLiteError: Error
+  message: String
+  code: Int
+
+extern lerta_sqlite_error_code: (Int) -> Int
+extern lerta_sqlite_error_message: (Int) -> String
+
+export misuse := (message: String): SQLiteError -> { message, code: MISUSE }
+
+## The error that the database's last call failed with.
+export error_of := (database: Int): SQLiteError ->
+  { message: lerta_sqlite_error_message(database), code: lerta_sqlite_error_code(database) }

@@ -1,3 +1,4 @@
 # What the package gives: SQLite, of native/sqlite3, through native/sqlite.c.
+export SQLiteError from './src/error'
 export Row, Value from './src/row'
-export SQLite, SQLiteError, Transaction from './src/database'
+export SQLite, Transaction from './src/database'

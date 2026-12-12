@@ -1,0 +1,146 @@
+# One statement of a database: its parameters, its run and its rows.
+import error_of, misuse, OK from './error'
+import Row, Value from './row'
+
+extern lerta_sqlite_prepare: (Int, String) -> Int
+extern lerta_sqlite_finalize: (Int) -> void
+extern lerta_sqlite_parameter_count: (Int) -> Int
+extern lerta_sqlite_parameter_name: (Int, Int) -> String?
+extern lerta_sqlite_bind_null: (Int, Int) -> Int
+extern lerta_sqlite_bind_int: (Int, Int, Int) -> Int
+extern lerta_sqlite_bind_float: (Int, Int, Float) -> Int
+extern lerta_sqlite_bind_text: (Int, Int, String) -> Int
+extern lerta_sqlite_bind_blob: (Int, Int, Binary) -> Int
+extern lerta_sqlite_step: (Int) -> Int
+extern lerta_sqlite_column_count: (Int) -> Int
+extern lerta_sqlite_column_name: (Int, Int) -> String
+extern lerta_sqlite_column_type: (Int, Int) -> Int
+extern lerta_sqlite_column_int: (Int, Int) -> Int
+extern lerta_sqlite_column_float: (Int, Int) -> Float
+extern lerta_sqlite_column_text: (Int, Int) -> String?
+extern lerta_sqlite_column_blob: (Int, Int) -> Binary
+
+# SQLite's result codes and column types that the module reads.
+ROW := 100
+DONE := 101
+INTEGER := 1
+FLOAT := 2
+TEXT := 3
+BLOB := 4
+
+## The values of a statement's parameters, by place or by name.
+export type Parameters = Value[] | Map<String, Value>
+
+## A statement with its parameters, finalized once nothing holds it, of a database that outlives it.
+export class Statement
+  args
+    private
+      database: Int
+      pointer: Int
+      sql: String
+  deinit := (): void -> lerta_sqlite_finalize @pointer
+
+  ## The one statement of `sql`, with its parameters.
+  static prepare := (database: Int, sql: String, parameters: Parameters): Statement ->
+    pointer := lerta_sqlite_prepare(database, sql)
+    throw misuse('not one statement: ' + sql) if pointer == -1
+    throw misuse('SQL with a NUL: ' + sql) if pointer == -2
+    throw error_of(database) if pointer == 0
+    statement := Statement(database, pointer, sql)
+    if parameters is Value[]
+      statement.bind_by_place parameters
+    else
+      statement.bind_by_name parameters
+    statement
+
+  ## Runs it to its end.
+  run := (): void ->
+    while @step()
+      pass
+
+  ## Runs it to its end, and gives its rows. Two columns of one name throw.
+  rows := (): Row[] ->
+    names := @column_names()
+    rows: Row[]
+    while @step()
+      values: Map<String, Value> = {}
+      for name at column in names
+        values[name] = @value(column)
+      rows.push Row(values)
+    rows
+
+  private
+    bind_by_place := (parameters: Value[]) ->
+      count := lerta_sqlite_parameter_count(@pointer)
+      unless parameters.length == count
+        throw misuse("parameters: #{count} taken, #{parameters.length} given: #{@sql}")
+      for value at index in parameters
+        @bind index + 1, value
+
+    # Each key of the map names a parameter, first, so that a misspelled one, or one with its sign,
+    # throws as such; then each parameter takes the value of its key.
+    bind_by_name := (parameters: Map<String, Value>) ->
+      by_place := -> misuse("a parameter by place in SQL given by name: #{@sql}")
+
+      # The name of each key, as `:n`, so that another sign of the key, as `@n`, throws.
+      names: Map<String, String> = {}
+      keys: String[]
+      for place in 1..=lerta_sqlite_parameter_count(@pointer)
+        name := lerta_sqlite_parameter_name(@pointer, place) else throw by_place()
+        key := key_of(name) else throw by_place()
+        if other := names[key]
+          throw misuse("parameters '#{other}' and '#{name}' of one name: #{@sql}")
+        names[key] = name
+        keys.push key
+      for key in parameters.keys()
+        throw misuse("no parameter named '#{key}': #{@sql}") unless key in names
+      for key at index in keys
+        throw misuse("no value for parameter '#{key}': #{@sql}") unless key in parameters
+        @bind index + 1, parameters[key]
+
+    bind := (place: Int, value: Value) ->
+      code :=
+        case value
+          when Int then lerta_sqlite_bind_int(@pointer, place, value)
+          when Float then lerta_sqlite_bind_float(@pointer, place, value)
+          when String then lerta_sqlite_bind_text(@pointer, place, value)
+          when Binary then lerta_sqlite_bind_blob(@pointer, place, value)
+          when nil then lerta_sqlite_bind_null(@pointer, place)
+      @check code
+
+    # Whether it gives a row; false once it is done.
+    step := ->
+      code := lerta_sqlite_step(@pointer)
+      return true if code == ROW
+      @check code unless code == DONE
+      false
+
+    check := (code: Int): void -> throw error_of(@database) unless code == OK
+
+    column_names := ->
+      names: String[]
+      for column in 0..lerta_sqlite_column_count(@pointer)
+        name := lerta_sqlite_column_name(@pointer, column)
+        throw misuse("two columns named '#{name}': #{@sql}") if name in names
+        names.push name
+      names
+
+    value := (column: Int): Value ->
+      case lerta_sqlite_column_type(@pointer, column)
+        when INTEGER then lerta_sqlite_column_int(@pointer, column)
+        when FLOAT then lerta_sqlite_column_float(@pointer, column)
+        when TEXT then @text(column)
+        when BLOB then lerta_sqlite_column_blob(@pointer, column)
+        else nil
+
+    # TEXT that is not UTF-8 is a Binary.
+    text := (column: Int): Value ->
+      text := lerta_sqlite_column_text(@pointer, column) else return
+        lerta_sqlite_column_blob(@pointer, column)
+      text
+
+# The key of `:name`, `@name` or `$name`, its name without the sign; nil of a numbered `?2`.
+key_of := (name: String) ->
+  for sign in [':', '@', '$']
+    return key if key := name.without_prefix(sign)
+  nil

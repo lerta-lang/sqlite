@@ -1,6 +1,7 @@
 // The glue between exports.lerta and SQLite: a handle crosses as an int64_t, as Lerta has no
 // pointers, and a C int as an int64_t, which an extern takes.
 #include <lerta.h>
+#include <math.h>
 #include <string.h>
 
 #include "sqlite3/sqlite3.h"
@@ -37,6 +38,14 @@ int64_t lerta_sqlite_open(const LertaString *path) {
   sqlite3_free(name);
   if (db) sqlite3_extended_result_codes(db, 1);
   return (int64_t)(intptr_t)db;
+}
+
+// Waits up to `seconds` for a lock that another connection holds, rather than failing at once: in
+// whole milliseconds, rounded up so that a wait asked for is never none, up to INT32_MAX, the most
+// that SQLite takes.
+void lerta_sqlite_busy_timeout(int64_t db, double seconds) {
+  double milliseconds = ceil(seconds * 1000);
+  sqlite3_busy_timeout(DB(db), milliseconds > INT32_MAX ? INT32_MAX : (int)milliseconds);
 }
 
 void lerta_sqlite_close(int64_t db) { sqlite3_close_v2(DB(db)); }

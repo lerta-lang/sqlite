@@ -21,7 +21,7 @@ db.close()
 
 | Name | |
 |---|---|
-| `SQLite.open(path: String): SQLite` | Opens the file, creating it if there is none; `':memory:'` and `file:` URIs as SQLite takes them. |
+| `SQLite.open(path: String, { busy_timeout: Float = 5.0 }): SQLite` | Opens the file, creating it if there is none; `':memory:'` and `file:` URIs as SQLite takes them. A statement that finds the database locked by another connection waits up to `busy_timeout` seconds, then throws `SQLiteError` 5 (`SQLITE_BUSY`). |
 | `db.execute(sql, parameters = []): Int` | Runs one statement and gives the rows it inserted, updated or deleted. |
 | `db.query(sql, parameters = []): Row[]` | Runs one statement and gives its rows. Columns of one name throw: name them apart with `AS`. |
 | `db.last_insert_id(): Int` | The rowid of the last row inserted, or 0. |
@@ -32,5 +32,5 @@ db.close()
 | `Row` | `Map<String, Value>`, by column name. |
 | `SQLiteError` | `message` and `code`, SQLite's extended result code, or 21 (`SQLITE_MISUSE`) for a misuse that the package finds: not one statement, a count of parameters that differs, a closed database. |
 
-- The calls are synchronous: the program waits for SQLite.
+- The calls are synchronous: the program waits for SQLite, and for a lock up to `busy_timeout`.
 - SQLite is built without loadable extensions and for one thread, as a Lerta program runs its code on one.

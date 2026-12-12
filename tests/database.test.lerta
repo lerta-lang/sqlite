@@ -1,6 +1,8 @@
 import SQLite, SQLiteError, Transaction, Value from '../exports'
 import assert_rejects, assert_throws, describe, test from 'std:test'
-import sleep from 'std:time'
+import make_temp_dir, remove_tree from 'std:io'
+import INFINITY from 'std:math'
+import monotonic, sleep from 'std:time'
 
 people := ->
   db := SQLite.open(':memory:')
@@ -21,6 +23,38 @@ describe 'SQLite.open', ->
 
   test 'throws for a path with a NUL', ->
     assert_throws misuse("a path with a NUL: a\0b"), -> SQLite.open("a\0b")
+
+describe 'SQLite.open with busy_timeout', ->
+  # How long a statement of a second connection to one file takes to throw, while the first holds
+  # its write lock.
+  seconds_to_fail := (busy_timeout: Float) ->
+    dir := make_temp_dir()
+    holder := SQLite.open("#{dir}/db.sqlite")
+    db := SQLite.open("#{dir}/db.sqlite", { busy_timeout })
+    try
+      holder.execute 'CREATE TABLE t (a)'
+      holder.execute 'BEGIN IMMEDIATE'
+      start := monotonic()
+      assert_throws SQLiteError(message: 'database is locked', code: 5), ->
+        db.execute('INSERT INTO t VALUES (1)')
+      monotonic() - start
+    finally
+      db.close()
+      holder.close()
+      await remove_tree(dir)
+
+  test 'waits for the lock that long before it throws', ->
+    assert await seconds_to_fail(0.1) >= 0.09
+
+  test 'of 0 throws at once', -> assert await seconds_to_fail(0) < 1
+
+  test 'of an infinity waits as long as SQLite can', ->
+    assert
+      SQLite.open(':memory:', { busy_timeout: INFINITY }).query('SELECT 1 AS one')[0]['one'] == 1
+
+  test 'throws if it is negative', ->
+    assert_throws ValueError('a negative busy_timeout: -1.0'), ->
+      SQLite.open(':memory:', { busy_timeout: -1 })
 
 describe 'execute', ->
   test 'gives the number of rows changed', ->

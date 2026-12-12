@@ -1,6 +1,7 @@
 # SQLite, of native/sqlite3, through native/sqlite.c, whose handles are Ints.
 extern lerta_sqlite_open: (String) -> Int
 extern lerta_sqlite_close: (Int) -> void
+extern lerta_sqlite_busy_timeout: (Int, Float) -> void
 extern lerta_sqlite_error_code: (Int) -> Int
 extern lerta_sqlite_error_message: (Int) -> String
 extern lerta_sqlite_in_transaction: (Int) -> Bool
@@ -67,14 +68,18 @@ export class SQLite
   private var current: Transaction?
 
   ## Opens the database of the file at `path`, which it creates if there is none; `':memory:'` opens
-  ## one in memory, and a `file:` URI as SQLite takes it.
-  static open := (path: String): SQLite ->
+  ## one in memory, and a `file:` URI as SQLite takes it. A statement that finds the database locked
+  ## by another connection waits up to `busy_timeout` seconds for it, the program with it, before it
+  ## throws.
+  static open := (path: String, { busy_timeout: Float = 5.0 }): SQLite ->
+    throw ValueError("a negative busy_timeout: #{busy_timeout}") if busy_timeout < 0
     pointer := lerta_sqlite_open(path)
     throw misuse('a path with a NUL: ' + path) if pointer == -1
     if pointer == 0
       throw SQLiteError(message: 'out of memory', code: NOMEM)
     database := SQLite(connection: Connection(pointer))
     throw error_of(pointer) unless lerta_sqlite_error_code(pointer) == OK
+    lerta_sqlite_busy_timeout pointer, busy_timeout
     database
 
   ## Runs one statement with its `?` parameters, and gives the number of rows that it inserted,

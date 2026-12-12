@@ -2,6 +2,8 @@
 
 SQLite for Lerta. The package carries SQLite 3.55.0 (`native/sqlite3`, the public-domain amalgamation), which a build compiles with the program, so it needs no SQLite on the system.
 
+A package takes it as a dependency in its `package.llit`: `dependencies: { 'sqlite': 'github.com/lerta-lang/sqlite@0.1.0' }`.
+
 ```lerta
 import SQLite from 'sqlite'
 import sleep from 'std:time'
@@ -48,3 +50,7 @@ Notes:
 
 - The calls are synchronous: the program waits for SQLite, and for a lock up to `busy_timeout`.
 - SQLite is built without loadable extensions and for one thread, as a Lerta program runs its code on one.
+
+## License
+
+MIT or Apache-2.0, at your option: [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE). SQLite, in `native/sqlite3`, is in the public domain.

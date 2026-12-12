@@ -1,4 +1,4 @@
-import SQLite, SQLiteError, Transaction, Value from '../exports'
+import Row, SQLite, SQLiteError, Transaction, Value from '../exports'
 import assert_rejects, assert_throws, describe, test from 'std:test'
 import make_temp_dir, remove_tree from 'std:io'
 import INFINITY from 'std:math'
@@ -509,3 +509,96 @@ describe 'a transaction inside another', ->
     db := people()
     await assert_rejects(misuse('the transaction was rolled back'), db.transaction(rolled_back_all))
     assert names(db) == ['ann', 'bob']
+
+describe 'each', ->
+  names := (rows: Iter<Row>): String?[] -> rows.map((row) -> row.text('name')).to_array()
+
+  test 'gives the rows, by place or by name', ->
+    db := people()
+    assert
+      names(db.each('SELECT name FROM people WHERE id >= ? ORDER BY id', [1])) == ['ann', 'bob']
+    assert names(db.each_named('SELECT name FROM people WHERE id = :id', { 'id': 2 })) == ['bob']
+
+  test 'reads each row as it is asked for', ->
+    db := people()
+
+    # abs of the least Int overflows, at the second row.
+    name := 'CASE id WHEN 2 THEN abs(-9223372036854775808) ELSE name END AS name'
+    rows := db.each("SELECT #{name} FROM people ORDER BY id")
+    assert rows.next().text('name') == 'ann'
+    assert_throws SQLiteError(message: 'integer overflow', code: 1), -> rows.has_next()
+    assert not rows.has_next()
+    assert_throws IterError('next past the end of an Iter'), -> rows.next()
+
+  test 'of query, throws for an error after some rows', ->
+    name := 'CASE id WHEN 2 THEN abs(-9223372036854775808) ELSE name END AS name'
+    assert_throws SQLiteError(message: 'integer overflow', code: 1), ->
+      people().query("SELECT #{name} FROM people ORDER BY id")
+
+  test 'gives no rows of a query without any', ->
+    assert not people().each('SELECT name FROM people WHERE id > 9').has_next()
+
+  test 'throws at once for SQL that does not prepare', ->
+    assert_throws misuse('not one statement: SELECT 1; SELECT 2'), ->
+      people().each('SELECT 1; SELECT 2').count()
+
+  test 'leaves the database free for other statements once left unread', ->
+    db := people()
+    break for row in db.each('SELECT name FROM people ORDER BY id')
+    assert db.execute('DELETE FROM people') == 2
+
+  test 'throws for the next row once the database is closed', ->
+    db := people()
+    rows := db.each('SELECT name FROM people')
+    db.close()
+    assert_throws misuse('the database is closed'), -> rows.has_next()
+
+  test 'reads on after a transaction has rolled back', ->
+    db := people()
+    rows := db.each('SELECT name FROM people ORDER BY id')
+    assert rows.next().text('name') == 'ann'
+    stop := (tx: Transaction): Promise ->
+      tx.execute 'DELETE FROM people'
+      throw ValueError('stop')
+    await assert_rejects(ValueError('stop'), db.transaction(stop))
+    assert rows.next().text('name') == 'bob'
+    assert not rows.has_next()
+
+  test 'throws at once while a transaction is open, or once the database is closed', ->
+    db := people()
+    await db.transaction((tx) ->
+      assert_throws misuse('a transaction is open'), -> db.each('SELECT 1').count()
+    )
+    db.close()
+    assert_throws misuse('the database is closed'), -> db.each('SELECT 1').count()
+
+  test 'throws for the next row while a transaction is open', ->
+    db := people()
+    rows := db.each('SELECT name FROM people')
+    await db.transaction((tx) ->
+      assert_throws misuse('a transaction is open'), -> rows.has_next()
+    )
+    assert rows.next().text('name') == 'ann'
+
+  test 'of a transaction, gives its rows, and throws for the next once it has ended', ->
+    db := people()
+    var rows: Iter<Row>?
+    var ended: Transaction?
+    await db.transaction((tx) ->
+      ended = tx
+      tx.execute 'DELETE FROM people WHERE name = ?', ['ann']
+      assert names(tx.each_named('SELECT name FROM people WHERE id > :id', { 'id': 0 })) == ['bob']
+      rows = tx.each('SELECT name FROM people')
+    )
+    assert_throws misuse('the transaction has ended'), -> rows!.has_next()
+    assert_throws misuse('the transaction has ended'), -> ended!.each('SELECT 1').count()
+
+  test 'of a transaction, throws for the next row while one inside it is open', ->
+    db := people()
+    await db.transaction((tx) ->
+      rows := tx.each('SELECT name FROM people ORDER BY id')
+      await tx.transaction((inner) ->
+        assert_throws misuse('a transaction inside it is open'), -> rows.has_next()
+      )
+      assert rows.next().text('name') == 'ann'
+    )

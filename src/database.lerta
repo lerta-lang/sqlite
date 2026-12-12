@@ -1,11 +1,11 @@
 # The database and its transactions.
 import error_of, misuse, NOMEM, OK, SQLiteError from './error'
+import Connection from './connection'
 import Row, Value from './row'
 import Parameters, Statement from './statement'
 
 # SQLite, of native/sqlite3, through native/sqlite.c, whose handles are Ints.
 extern lerta_sqlite_open: (String) -> Int
-extern lerta_sqlite_close: (Int) -> void
 extern lerta_sqlite_busy_timeout: (Int, Float) -> void
 extern lerta_sqlite_in_transaction: (Int) -> Bool
 extern lerta_sqlite_changes: (Int) -> Int
@@ -13,12 +13,6 @@ extern lerta_sqlite_total_changes: (Int) -> Int
 extern lerta_sqlite_last_insert_id: (Int) -> Int
 
 NO_VALUES: Value[]
-
-# The database, closed once nothing holds it.
-class Connection
-  args
-    private pointer: Int
-  deinit := -> lerta_sqlite_close @pointer
 
 ## A database, as `SQLite.open` gives one.
 export class SQLite
@@ -69,6 +63,17 @@ export class SQLite
     @check_no_transaction()
     @rows_of(sql, parameters)
 
+  ## As `query`, giving the rows one at a time, as it reads them. Once the database is closed or
+  ## a transaction is open, reading the next row throws.
+  each := (sql: String, parameters: Value[] = []): Iter<Row> ->
+    @check_no_transaction()
+    @each_of(sql, parameters, @check_open)
+
+  ## As `each`, with the parameters by name, as `execute_named` takes them.
+  each_named := (sql: String, parameters: Map<String, Value>): Iter<Row> ->
+    @check_no_transaction()
+    @each_of(sql, parameters, @check_open)
+
   ## The rowid of the last row that an INSERT added, or 0 if none has.
   last_insert_id := (): Int -> lerta_sqlite_last_insert_id(@pointer())
 
@@ -84,11 +89,15 @@ export class SQLite
   close := (): void -> @connection = nil
 
   private
-    pointer := ->
-      connection := @connection else throw misuse('the database is closed')
-      connection.pointer
+    open_connection := -> @connection else throw misuse('the database is closed')
+
+    pointer := -> @open_connection().pointer
 
     check_no_transaction := (): void -> throw misuse('a transaction is open') if @current
+
+    check_open := (): void ->
+      @pointer()
+      @check_no_transaction()
 
     # SAVEPOINT outside a transaction begins one, and RELEASE of the outermost commits it.
     run_transaction := (body: (Transaction) -> Promise, outer: Transaction?): Promise ->
@@ -122,7 +131,7 @@ export class SQLite
           pass
 
     changes_of := (sql: String, parameters: Parameters = NO_VALUES): Int ->
-      statement := Statement.prepare(@pointer(), sql, parameters)
+      statement := Statement.prepare(@open_connection(), sql, parameters)
 
       # changes keeps the count of the last INSERT, UPDATE or DELETE through other statements.
       before := lerta_sqlite_total_changes(@pointer())
@@ -130,7 +139,12 @@ export class SQLite
       lerta_sqlite_total_changes(@pointer()) == before then 0 else lerta_sqlite_changes(@pointer())
 
     rows_of := (sql: String, parameters: Parameters): Row[] ->
-      Statement.prepare(@pointer(), sql, parameters).rows()
+      Statement.prepare(@open_connection(), sql, parameters).rows()
+
+    # The statement's rows, each read after `check`, which throws once the database's statements
+    # would.
+    each_of := (sql: String, parameters: Parameters, check: () -> void): Iter<Row> ->
+      Statement.prepare(@open_connection(), sql, parameters).each(check)
 
 ## The handle of an open transaction, as `SQLite.transaction` gives its body, which runs the
 ## statements of the transaction. Once it has ended, or while one inside it is open, its methods
@@ -162,6 +176,17 @@ export class Transaction
   query_named := (sql: String, parameters: Map<String, Value>): Row[] ->
     @check()
     @database.rows_of(sql, parameters)
+
+  ## As `SQLite.each`, in the transaction. Once it has ended, or while one inside it is open,
+  ## reading the next row throws.
+  each := (sql: String, parameters: Value[] = []): Iter<Row> ->
+    @check()
+    @database.each_of(sql, parameters, @check)
+
+  ## As `SQLite.each_named`, in the transaction.
+  each_named := (sql: String, parameters: Map<String, Value>): Iter<Row> ->
+    @check()
+    @database.each_of(sql, parameters, @check)
 
   ## As `SQLite.last_insert_id`.
   last_insert_id := (): Int ->

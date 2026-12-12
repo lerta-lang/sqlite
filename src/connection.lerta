@@ -1,0 +1,9 @@
+# The handle of a database, which its statements hold, so that it outlives them.
+
+extern lerta_sqlite_close: (Int) -> void
+
+## A database, closed once nothing holds it: its SQLite, and the statements left of it.
+export class Connection
+  args
+    pointer: Int
+  deinit := (): void -> lerta_sqlite_close @pointer

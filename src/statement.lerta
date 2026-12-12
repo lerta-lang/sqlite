@@ -1,4 +1,5 @@
 # One statement of a database: its parameters, its run and its rows.
+import Connection from './connection'
 import error_of, misuse, OK from './error'
 import Row, Value from './row'
 
@@ -31,22 +32,23 @@ BLOB := 4
 ## The values of a statement's parameters, by place or by name.
 export type Parameters = Value[] | Map<String, Value>
 
-## A statement with its parameters, finalized once nothing holds it, of a database that outlives it.
+## A statement with its parameters, finalized once nothing holds it.
 export class Statement
   args
     private
-      database: Int
+      connection: Connection
       pointer: Int
       sql: String
   deinit := (): void -> lerta_sqlite_finalize @pointer
 
   ## The one statement of `sql`, with its parameters.
-  static prepare := (database: Int, sql: String, parameters: Parameters): Statement ->
+  static prepare := (connection: Connection, sql: String, parameters: Parameters): Statement ->
+    database := connection.pointer
     pointer := lerta_sqlite_prepare(database, sql)
     throw misuse('not one statement: ' + sql) if pointer == -1
     throw misuse('SQL with a NUL: ' + sql) if pointer == -2
     throw error_of(database) if pointer == 0
-    statement := Statement(database, pointer, sql)
+    statement := Statement(connection, pointer, sql)
     if parameters is Value[]
       statement.bind_by_place parameters
     else
@@ -59,15 +61,33 @@ export class Statement
       pass
 
   ## Runs it to its end, and gives its rows. Two columns of one name throw.
-  rows := (): Row[] ->
+  rows := (): Row[] -> @each(-> pass).to_array()
+
+  ## Its rows, each read as it is asked for, after `check`. Two columns of one name throw.
+  each := (check: () -> void): Iter<Row> ->
     names := @column_names()
-    rows: Row[]
-    while @step()
+
+    # A row read that `next` has not given yet.
+    var pending = false
+
+    # Once the statement has ended, or failed: stepping it again would run it again.
+    var done = false
+    has_next := ->
+      return true if pending
+      return false if done
+      check()
+      done = true
+      pending = @step()
+      done = not pending
+      pending
+    next := ->
+      throw IterError('next past the end of an Iter') unless has_next()
+      pending = false
       values: Map<String, Value> = {}
       for name at column in names
         values[name] = @value(column)
-      rows.push Row(values)
-    rows
+      Row(values)
+    { has_next, next }
 
   private
     bind_by_place := (parameters: Value[]) ->
@@ -115,7 +135,7 @@ export class Statement
       @check code unless code == DONE
       false
 
-    check := (code: Int): void -> throw error_of(@database) unless code == OK
+    check := (code: Int): void -> throw error_of(@connection.pointer) unless code == OK
 
     column_names := ->
       names: String[]

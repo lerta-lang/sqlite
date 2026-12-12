@@ -1,9 +1,10 @@
 import StatementCache from '../src/cache'
 import Connection from '../src/connection'
+import flags_of from '../src/database'
 import Value from '../src/row'
 import describe, test from 'std:test'
 
-extern lerta_sqlite_open: (String) -> Int
+extern lerta_sqlite_open: (String, Int) -> Int
 
 NONE: Value[]
 
@@ -11,7 +12,7 @@ NONE: Value[]
 of := (value: Value): Value[] -> [value]
 
 cache_of := (capacity: Int) ->
-  StatementCache(capacity, connection: Connection(lerta_sqlite_open(':memory:')))
+  StatementCache(capacity, connection: Connection(lerta_sqlite_open(':memory:', flags_of('rwc'))))
 
 ran := (cache: StatementCache, sql: String) ->
   statement := cache.take(sql, NONE)

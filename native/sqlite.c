@@ -26,15 +26,14 @@ static const void *column_bytes(sqlite3_stmt *stmt, const void *bytes) {
 
 // The database, even one that failed to open, whose error tells why; 0 without memory; -1 for a
 // path with a NUL, which would name another file.
-int64_t lerta_sqlite_open(const LertaString *path) {
+int64_t lerta_sqlite_open(const LertaString *path, int64_t flags) {
   if (memchr(path->bytes, 0, (size_t)path->length)) return -1;
   char *name = sqlite3_malloc64((sqlite3_uint64)path->length + 1);
   if (!name) return 0;
   memcpy(name, path->bytes, (size_t)path->length);
   name[path->length] = '\0';
   sqlite3 *db = NULL;
-  int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_URI;
-  sqlite3_open_v2(name, &db, flags, NULL);
+  sqlite3_open_v2(name, &db, (int)flags | SQLITE_OPEN_URI, NULL);
   sqlite3_free(name);
   if (db) sqlite3_extended_result_codes(db, 1);
   return (int64_t)(intptr_t)db;

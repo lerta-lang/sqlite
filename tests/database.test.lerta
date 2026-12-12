@@ -1,6 +1,6 @@
 import Row, SQLite, SQLiteError, Transaction, Value from '../exports'
 import assert_rejects, assert_throws, describe, test from 'std:test'
-import make_temp_dir, remove_tree from 'std:io'
+import is_file, make_temp_dir, remove_tree from 'std:io'
 import INFINITY from 'std:math'
 import monotonic, sleep from 'std:time'
 
@@ -23,6 +23,59 @@ describe 'SQLite.open', ->
 
   test 'throws for a path with a NUL', ->
     assert_throws misuse("a path with a NUL: a\0b"), -> SQLite.open("a\0b")
+
+describe 'SQLite.open with mode', ->
+  # The body given a path in a new directory, with nothing at it.
+  in_dir := (body: (String) -> Promise) ->
+    dir := make_temp_dir()
+    try
+      await body("#{dir}/db.sqlite")
+    finally
+      await remove_tree(dir)
+
+  cannot_open := SQLiteError(message: 'unable to open database file', code: 14)
+
+  test "of 'rwc', as by default, creates the file", ->
+    await in_dir((path) ->
+      SQLite.open(path).execute('CREATE TABLE t (a)')
+      assert is_file(path)
+    )
+    await in_dir((path) ->
+      SQLite.open(path, mode: 'rwc').execute('CREATE TABLE t (a)')
+      assert is_file(path)
+    )
+
+  test "of 'rw' reads and writes a file there, and throws for none", ->
+    await in_dir((path) ->
+      assert_throws cannot_open, -> SQLite.open(path, mode: 'rw')
+      assert not is_file(path)
+      SQLite.open(path).execute('CREATE TABLE t (a)')
+      db := SQLite.open(path, mode: 'rw')
+      assert db.execute('INSERT INTO t VALUES (1)') == 1
+    )
+
+  test "of 'ro' reads a file there, throws for a write, and throws for none", ->
+    await in_dir((path) ->
+      assert_throws cannot_open, -> SQLite.open(path, mode: 'ro')
+      assert not is_file(path)
+      SQLite.open(path).execute('CREATE TABLE t (a)')
+      db := SQLite.open(path, mode: 'ro')
+      assert db.query('SELECT count(*) AS n FROM t')[0].int('n') == 0
+      assert_throws SQLiteError(message: 'attempt to write a readonly database', code: 8), ->
+        db.execute('INSERT INTO t VALUES (1)')
+    )
+
+  test 'takes the mode of a URI that it allows', ->
+    await in_dir((path) ->
+      SQLite.open(path).execute('CREATE TABLE t (a)')
+      db := SQLite.open("file:#{path}?mode=ro")
+      assert_throws SQLiteError(message: 'attempt to write a readonly database', code: 8), ->
+        db.execute('INSERT INTO t VALUES (1)')
+      assert_throws SQLiteError(message: 'attempt to write a readonly database', code: 8), ->
+        SQLite.open("file:#{path}?mode=ro", mode: 'rw').execute('INSERT INTO t VALUES (1)')
+      assert_throws SQLiteError(message: 'access mode not allowed: rwc', code: 1), ->
+        SQLite.open("file:#{path}?mode=rwc", mode: 'ro')
+    )
 
 describe 'SQLite.open with busy_timeout', ->
   # How long a statement of a second connection to one file takes to throw, while the first holds

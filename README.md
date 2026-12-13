@@ -2,7 +2,7 @@
 
 SQLite for Lerta. The package carries SQLite 3.55.0 (`native/sqlite3`, the public-domain amalgamation), which a build compiles with the program, so it needs no SQLite on the system.
 
-A package takes it as a dependency in its `package.llit`: `dependencies: { 'sqlite': 'github.com/lerta-lang/sqlite@0.1.0' }`.
+A package takes it as a dependency in its `package.llit`: `dependencies: { 'sqlite': 'github.com/lerta-lang/sqlite@0.2.0' }`.
 
 ```lerta
 import SQLite from 'sqlite'

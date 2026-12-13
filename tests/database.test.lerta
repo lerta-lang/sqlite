@@ -516,6 +516,31 @@ describe 'transaction', ->
     await assert_rejects(error, db.transaction((tx) -> tx.execute('INSERT INTO child VALUES (1)')))
     assert db.query('SELECT * FROM child').is_empty()
 
+  test 'gives what the body gives, nil too, by from_transaction', ->
+    db := people()
+    assert
+      await db.from_transaction((tx) -> tx.query('SELECT height FROM people')[1].value('height')) ==
+        nil
+    assert await db.from_transaction((tx) -> tx.execute('DELETE FROM people')) == 2
+
+  test 'rolls back if a body of a value throws, and throws again', ->
+    db := people()
+    body := (tx: Transaction): Int ->
+      tx.execute 'DELETE FROM people'
+      throw ValueError('stop')
+    await assert_rejects(ValueError('stop'), db.from_transaction(body))
+    assert names(db) == ['ann', 'bob']
+
+  test 'throws for from_transaction while one is open, or by a handle that has ended', ->
+    db := people()
+    var ended: Transaction?
+    outer := (tx: Transaction) ->
+      ended = tx
+      await assert_rejects(misuse('a transaction is open'), db.from_transaction((_tx) -> 1))
+    await db.transaction(outer)
+    inner := (_tx: Transaction) -> 1
+    await assert_rejects(misuse('the transaction has ended'), ended!.from_transaction(inner))
+
   test 'leaves no transaction open after it ends', ->
     db := people()
     await db.transaction((tx) -> tx.execute('DELETE FROM people'))
@@ -587,6 +612,16 @@ describe 'a transaction inside another', ->
       )
     catch _: SQLiteError
       pass
+
+  test 'gives what the body gives, as the outer one does', ->
+    db := people()
+    outer := (tx: Transaction) ->
+      inner := (inner_tx: Transaction) ->
+        inner_tx.execute 'DELETE FROM people WHERE name = ?', ['ann']
+        'inner'
+      "#{await tx.from_transaction(inner)} in outer"
+    assert await db.from_transaction(outer) == 'inner in outer'
+    assert names(db) == ['bob']
 
   test 'rolls back alone', ->
     db := people()

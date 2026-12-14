@@ -6,6 +6,7 @@ import Row, Value from './row'
 extern lerta_sqlite_prepare: (Int, String) -> Int
 extern lerta_sqlite_finalize: (Int) -> void
 extern lerta_sqlite_reset: (Int) -> void
+extern lerta_sqlite_readonly: (Int) -> Bool
 extern lerta_sqlite_parameter_count: (Int) -> Int
 extern lerta_sqlite_parameter_name: (Int, Int) -> String?
 extern lerta_sqlite_bind_null: (Int, Int) -> Int
@@ -64,6 +65,9 @@ export class Statement
       @bind_by_place parameters
     else
       @bind_by_name parameters
+
+  ## Whether SQLite takes it for read-only, as a SELECT; an INSERT ... RETURNING is not.
+  is_read_only := (): Bool -> lerta_sqlite_readonly(@pointer)
 
   ## Runs it to its end.
   run := (): void ->

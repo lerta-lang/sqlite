@@ -100,6 +100,9 @@ void lerta_sqlite_reset(int64_t stmt) {
   sqlite3_clear_bindings(STMT(stmt));
 }
 
+// Whether SQLite takes the statement for read-only, as a SELECT.
+bool lerta_sqlite_readonly(int64_t stmt) { return sqlite3_stmt_readonly(STMT(stmt)); }
+
 int64_t lerta_sqlite_parameter_count(int64_t stmt) {
   return sqlite3_bind_parameter_count(STMT(stmt));
 }

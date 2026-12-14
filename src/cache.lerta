@@ -1,6 +1,7 @@
 # The statements that a database keeps, so that one of the same SQL runs again without being
 # prepared again.
 import Connection from './connection'
+import misuse from './error'
 import Row from './row'
 import Parameters, Statement from './statement'
 
@@ -28,9 +29,13 @@ export class StatementCache
     rows
 
   ## The rows of the statement of `sql`, each read as it is asked for, after `check`; the statement
-  ## is kept once the last is read.
+  ## is kept once the last is read. One that SQLite does not take for read-only throws.
   each := (sql: String, parameters: Parameters, check: () -> void): Iter<Row> ->
     statement := @take(sql, parameters)
+
+    # Left partly read, it would leave what it wrote, and what later statements write, uncommitted.
+    unless statement.is_read_only()
+      throw misuse('each of a statement that is not read-only, which query runs: ' + sql)
     rows := statement.each(check)
     var kept = false
     has_next := ->

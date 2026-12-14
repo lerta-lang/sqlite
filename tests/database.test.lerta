@@ -684,6 +684,9 @@ describe 'a transaction inside another', ->
 describe 'each', ->
   names := (rows: Iter<Row>): String?[] -> rows.map((row) -> row.text('name')).to_array()
 
+  not_read_only := (sql: String) ->
+    misuse('each of a statement that is not read-only, which query runs: ' + sql)
+
   test 'gives the rows, by place or by name', ->
     db := people()
     assert
@@ -717,6 +720,37 @@ describe 'each', ->
     db := people()
     break for row in db.each('SELECT name FROM people ORDER BY id')
     assert db.execute('DELETE FROM people') == 2
+
+  test 'throws at once for a statement that is not read-only, and does not run it', ->
+    db := people()
+    insert := "INSERT INTO people (name) VALUES ('cid') RETURNING id"
+    delete := 'DELETE FROM people WHERE name = :name'
+    update := 'UPDATE people SET height = ?'
+    ann: Map<String, Value> = { 'name': 'ann' }
+
+    # Not read, so that a throw only once it is read would not pass.
+    var unread: Iter<Row>?
+    assert_throws not_read_only(insert), -> unread = db.each(insert)
+    assert_throws not_read_only(update), -> unread = db.each(update, [2.0])
+    assert_throws not_read_only(delete), -> unread = db.each_named(delete, ann)
+    assert db.query('SELECT name FROM people WHERE height = 2.0').is_empty()
+    await db.transaction((tx) ->
+      assert_throws not_read_only(insert), -> unread = tx.each(insert)
+      assert_throws not_read_only(delete), -> unread = tx.each_named(delete, ann)
+      tx.execute update, [3.0]
+    )
+    assert unread == nil
+    assert db.query('SELECT name FROM people WHERE height = 3.0').length == 2
+    assert db.query(insert)[0].int('id') == 3
+
+  test 'takes a statement for read-only or not as SQLite does', ->
+    db := people()
+    assert db.each('PRAGMA table_info(people)').count() == 3
+    assert db.each('EXPLAIN SELECT 1').has_next()
+    for sql in ['PRAGMA journal_mode', 'EXPLAIN DELETE FROM people']
+      assert_throws not_read_only(sql), -> db.each(sql).count()
+      assert not db.query(sql).is_empty()
+    assert db.query('SELECT name FROM people').length == 2
 
   test 'throws for the next row once the database is closed', ->
     db := people()

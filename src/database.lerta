@@ -86,7 +86,8 @@ export class SQLite
     @rows_of(sql, parameters)
 
   ## As `query`, giving the rows one at a time, as it reads them. Once the database is closed or
-  ## a transaction is open, reading the next row throws.
+  ## a transaction is open, reading the next row throws. A statement that SQLite does not take for
+  ## read-only, as INSERT ... RETURNING, throws at once, without running: `query` runs it.
   each := (sql: String, parameters: Value[] = []): Iter<Row> ->
     @check_no_transaction()
     @each_of(sql, parameters, @check_open)

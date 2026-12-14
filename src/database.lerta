@@ -15,6 +15,11 @@ extern lerta_sqlite_last_insert_id: (Int) -> Int
 
 NO_VALUES: Value[]
 
+# The statements that begin or end a transaction or a savepoint, by their first word, after blanks,
+# comments and empty statements, which SQLite skips.
+TRANSACTION_CONTROL :=
+  /^(?:\s|;|--[^\n]*|\/\*(?s:.)*?\*\/)*(?:begin|commit|end|rollback|savepoint|release)\b/i
+
 ## How `SQLite.open` opens a database, as the `mode` of a `file:` URI: read only, read and write,
 ## or read and write, creating it if there is none.
 export enum OpenMode
@@ -101,8 +106,9 @@ export class SQLite
 
   ## Runs the body in a transaction, given its handle, which runs the statements of the
   ## transaction, and commits it once the body ends, or rolls it back if the body or the commit
-  ## throws, throwing again. While one is open, another throws, as the database's statements do:
-  ## one inside it is the handle's.
+  ## throws, throwing again. It takes the write lock at once, waiting for it up to `busy_timeout`.
+  ## While one is open, another throws, as the database's statements do: one inside it is the
+  ## handle's. A statement that begins or ends a transaction, run otherwise, throws.
   transaction := (body: (Transaction) -> Promise): Promise -> await @from_transaction(valued(body))
 
   ## As `transaction`, giving what the body gives.
@@ -126,23 +132,25 @@ export class SQLite
       @connection().check_open()
       @check_no_transaction()
 
-    # SAVEPOINT outside a transaction begins one, and RELEASE of the outermost commits it.
+    # BEGIN IMMEDIATE takes the write lock at once, waiting for it up to busy_timeout, where a
+    # transaction that took it only at its first write would throw at once if another connection
+    # read meanwhile. One inside it is a SAVEPOINT.
     run_transaction := <T>(body: (Transaction) -> Promise<T>, outer: Transaction?): Promise<T> ->
       depth := outer then outer.depth + 1 else 0
       savepoint := "lerta_sqlite_transaction_#{depth}"
-      @changes_of "SAVEPOINT #{savepoint}"
+      @control depth == 0 then 'BEGIN IMMEDIATE' else "SAVEPOINT #{savepoint}"
       transaction := Transaction(depth, database: @)
       @current = transaction
       try
         value := await body(transaction)
         transaction.check()
-        @changes_of "RELEASE #{savepoint}"
+        @control depth == 0 then 'COMMIT' else "RELEASE #{savepoint}"
         value
       catch error: Error
         # `close` has rolled back all of it, as has an error such as of INSERT OR ROLLBACK, or a
         # disk full.
         open := not @connection().closed
-        @roll_back savepoint if open and lerta_sqlite_in_transaction(@pointer())
+        @roll_back depth, savepoint if open and lerta_sqlite_in_transaction(@pointer())
         throw error
       finally
         transaction.ended = true
@@ -150,27 +158,46 @@ export class SQLite
 
     # To the savepoint, or else all of it, so that no transaction is left open that the package
     # takes for ended; an error of it would hide that of the body.
-    roll_back := (savepoint: String) ->
+    roll_back := (depth: Int, savepoint: String) ->
       try
-        @changes_of "ROLLBACK TO #{savepoint}"
-        @changes_of "RELEASE #{savepoint}"
+        if depth > 0
+          @control "ROLLBACK TO #{savepoint}"
+          @control "RELEASE #{savepoint}"
+          return
       catch _: SQLiteError
-        try
-          @changes_of 'ROLLBACK'
-        catch _: SQLiteError
-          pass
+        pass
+      try
+        @control 'ROLLBACK'
+      catch _: SQLiteError
+        pass
 
-    changes_of := (sql: String, parameters: Parameters = NO_VALUES) ->
+    # A statement of the transactions that the package runs, which those it is given may not be.
+    control := (sql: String) -> @statements.run(sql, NO_VALUES)
+
+    # The package keeps the transactions itself, which a statement of them would open or end behind
+    # it.
+    check_not_control := (sql: String): void ->
+      if TRANSACTION_CONTROL.test(sql)
+        throw misuse(
+          'a statement that begins or ends a transaction, which transaction runs: ' + sql
+        )
+
+    changes_of := (sql: String, parameters: Parameters) ->
+      @check_not_control sql
+
       # changes keeps the count of the last INSERT, UPDATE or DELETE through other statements.
       before := lerta_sqlite_total_changes(@pointer())
       @statements.run sql, parameters
       lerta_sqlite_total_changes(@pointer()) == before then 0 else lerta_sqlite_changes(@pointer())
 
-    rows_of := (sql: String, parameters: Parameters): Row[] -> @statements.rows(sql, parameters)
+    rows_of := (sql: String, parameters: Parameters): Row[] ->
+      @check_not_control sql
+      @statements.rows(sql, parameters)
 
     # The statement's rows, each read after `check`, which throws once the database's statements
     # would.
     each_of := (sql: String, parameters: Parameters, check: () -> void): Iter<Row> ->
+      @check_not_control sql
       @statements.each(sql, parameters, check)
 
 ## The handle of an open transaction, as `SQLite.transaction` gives its body, which runs the

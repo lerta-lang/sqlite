@@ -5,7 +5,7 @@ import misuse from './error'
 import Row from './row'
 import Parameters, Statement from './statement'
 
-## The statements of a database that have run to their end, kept by their SQL up to `capacity`,
+## The statements of a database that are no longer in use, kept by their SQL up to `capacity`,
 ## the least recently used dropped first.
 export class StatementCache
   args
@@ -29,7 +29,8 @@ export class StatementCache
     rows
 
   ## The rows of the statement of `sql`, each read as it is asked for, after `check`; the statement
-  ## is kept once the last is read. One that SQLite does not take for read-only throws.
+  ## is kept once the rows end, or once, not read to their end, they are freed. One that SQLite
+  ## does not take for read-only throws.
   each := (sql: String, parameters: Parameters, check: () -> void): Iter<Row> ->
     statement := @take(sql, parameters)
 
@@ -37,12 +38,10 @@ export class StatementCache
     unless statement.is_read_only()
       throw misuse('each of a statement that is not read-only, which query runs: ' + sql)
     rows := statement.each(check)
-    var kept = false
+    loan := Loan(statement, cache: @)
     has_next := ->
       more := rows.has_next()
-      if not more and not kept
-        kept = true
-        @keep statement
+      loan.end() unless more
       more
     next := ->
       throw IterError('next past the end of an Iter') unless has_next()
@@ -57,11 +56,26 @@ export class StatementCache
     statement.bind_all parameters
     statement
 
-  ## Keeps a statement that has run to its end, without its parameters, unless the connection is
-  ## closed.
+  ## Keeps a statement that is no longer in use, ready to run again without its parameters, unless
+  ## the connection is closed.
   keep := (statement: Statement): void ->
     return if @connection.closed
     statement.reset()
     @statements.remove statement.sql
     @statements[statement.sql] = statement
     @statements.remove @statements.keys().next() while @statements.length > @capacity
+
+# A statement lent to the rows that `each` gives, and kept again once they give no more, or are
+# freed. The rows hold it.
+class Loan
+  args
+    private
+      cache: StatementCache
+      statement: Statement
+  private var ended = false
+  deinit := -> @end()
+
+  end := ->
+    return if @ended
+    @ended = true
+    @cache.keep @statement

@@ -56,6 +56,43 @@ describe 'StatementCache', ->
     # Keeps nothing, rather than throw.
     cache.keep statement
 
+  test 'keeps the statement of rows left partly read once they are freed, not before', ->
+    cache := cache_of(2)
+    sql := 'SELECT 1 AS a UNION ALL SELECT 2'
+    first := -> cache.each(sql, NONE, -> pass).next().int('a')
+    statement := ran(cache, sql)
+    cache.keep statement
+    assert first() == 1
+    freed := cache.take(sql, NONE)
+    assert freed == statement
+    cache.keep freed
+    rows := cache.each(sql, NONE, -> pass)
+    assert rows.next().int('a') == 1
+    assert cache.take(sql, NONE) != statement
+    assert rows.next().int('a') == 2
+    assert not rows.has_next()
+    assert cache.take(sql, NONE) == statement
+
+  test 'keeps the statement of rows never read once they are freed', ->
+    cache := cache_of(2)
+    statement := ran(cache, 'SELECT 1')
+    cache.keep statement
+    leave_unread := ->
+      _ := cache.each('SELECT 1', NONE, -> pass)
+    leave_unread()
+    assert cache.take('SELECT 1', NONE) == statement
+
+  test 'keeps nothing of rows freed once their connection is closed', ->
+    connection := Connection(lerta_sqlite_open(':memory:', flags_of('rwc')))
+    cache := StatementCache(connection, capacity: 2)
+    close_partly_read := ->
+      rows := cache.each('SELECT 1', NONE, -> pass)
+      assert rows.has_next()
+      connection.close()
+    close_partly_read()
+    assert_throws SQLiteError(message: 'the database is closed', code: 21), ->
+      cache.take('SELECT 1', NONE)
+
   test 'drops the least recently used beyond its capacity', ->
     cache := cache_of(2)
     a := ran(cache, 'SELECT 1')

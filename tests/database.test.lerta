@@ -833,6 +833,19 @@ describe 'each', ->
       assert not db.query(sql).is_empty()
     assert db.query('SELECT name FROM people').length == 2
 
+  test 'leaves the database free for other connections once left unread', ->
+    dir := make_temp_dir()
+    try
+      path := "#{dir}/app.db"
+      db := SQLite.open(path)
+      db.execute 'CREATE TABLE t (n INTEGER)'
+      db.execute 'INSERT INTO t VALUES (1), (2)'
+      other := SQLite.open(path, busy_timeout: 0.0)
+      break for row in db.each('SELECT n FROM t ORDER BY n')
+      assert other.execute('INSERT INTO t VALUES (3)') == 1
+    finally
+      await remove_tree(dir)
+
   test 'reads on after a transaction has rolled back', ->
     db := people()
     rows := db.each('SELECT name FROM people ORDER BY id')

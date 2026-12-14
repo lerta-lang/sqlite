@@ -41,7 +41,7 @@ export class SQLite
   ## Opens the database of the file at `path` as `mode` says; `':memory:'` opens one in memory, and
   ## a `file:` URI as SQLite takes it. A statement that finds the database locked by another
   ## connection waits up to `busy_timeout` seconds for it, the program with it, before it throws.
-  ## It keeps up to `statement_cache` statements that have run to their end, by their SQL,
+  ## It keeps up to `statement_cache` statements that are no longer in use, by their SQL,
   ## so that one of the same SQL runs again without being prepared again.
   static open := (
     path: String

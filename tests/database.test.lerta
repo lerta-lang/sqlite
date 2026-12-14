@@ -483,6 +483,87 @@ describe 'close', ->
     assert_throws closed, -> db.query('SELECT 1')
     assert_throws closed, -> db.execute('SELECT 1')
     assert_throws closed, -> db.last_insert_id()
+    assert_throws closed, -> db.each_named('SELECT :a', { 'a': 1 }).count()
+    await assert_rejects(closed, db.transaction((tx) -> tx.execute('SELECT 1')))
+
+  test 'frees the lock of rows left partly read, which throw from then on', ->
+    dir := make_temp_dir()
+    try
+      path := "#{dir}/app.db"
+      db := SQLite.open(path)
+      db.execute 'CREATE TABLE t (n INTEGER)'
+      db.execute 'INSERT INTO t VALUES (1), (2)'
+      rows := db.each_named('SELECT n FROM t WHERE n > :n ORDER BY n', { 'n': 0 })
+      assert rows.next().int('n') == 1
+      other := SQLite.open(path, busy_timeout: 0.0)
+      assert_throws SQLiteError(message: 'database is locked', code: 5), ->
+        other.execute('INSERT INTO t VALUES (3)')
+      db.close()
+      assert other.execute('INSERT INTO t VALUES (3)') == 1
+      assert_throws misuse('the database is closed'), -> rows.has_next()
+    finally
+      await remove_tree(dir)
+
+  test 'ends rows that failed or were read to their end, which give no more', ->
+    db := people()
+    read := db.each('SELECT name FROM people')
+    assert read.next().text('name') != nil
+    assert read.next().text('name') != nil
+    assert not read.has_next()
+    name := 'CASE id WHEN 2 THEN abs(-9223372036854775808) ELSE name END AS name'
+    rows := db.each("SELECT #{name} FROM people ORDER BY id")
+    assert rows.next().text('name') == 'ann'
+    assert_throws SQLiteError(message: 'integer overflow', code: 1), -> rows.has_next()
+    db.close()
+    assert not rows.has_next()
+    assert not read.has_next()
+
+  test 'inside a transaction, rolls it back, and ends its rows', ->
+    dir := make_temp_dir()
+    try
+      path := "#{dir}/app.db"
+      db := SQLite.open(path)
+      db.execute 'CREATE TABLE t (n INTEGER)'
+      db.execute 'INSERT INTO t VALUES (1), (2)'
+      closed := misuse('the database is closed')
+      closing := (tx: Transaction): Promise ->
+        tx.execute 'DELETE FROM t'
+        rows := tx.each('SELECT n FROM t')
+        db.close()
+        assert_throws closed, -> rows.has_next()
+        assert_throws closed, -> tx.execute('DELETE FROM t')
+        assert_throws closed, -> tx.query('SELECT n FROM t')
+        assert_throws closed, -> tx.last_insert_id()
+      await assert_rejects(closed, db.transaction(closing))
+      other := SQLite.open(path, busy_timeout: 0.0)
+      assert other.execute('INSERT INTO t VALUES (3)') == 1
+      assert other.query('SELECT n FROM t').length == 3
+    finally
+      await remove_tree(dir)
+
+  test 'inside a transaction whose body then throws, leaves the error of the body', ->
+    db := people()
+    closing := (tx: Transaction) ->
+      await tx.transaction((inner) ->
+        db.close()
+        throw ValueError('stop')
+      )
+    await assert_rejects(ValueError('stop'), db.transaction(closing))
+
+  test 'while the body of a transaction awaits, makes the transaction reject', ->
+    db := people()
+    waiting := (tx: Transaction) ->
+      tx.execute 'DELETE FROM people'
+      await sleep(0.01)
+    transaction := db.transaction(waiting)
+    db.close()
+    await assert_rejects(misuse('the database is closed'), transaction)
+
+  test 'not called, leaves the rows left partly read to be read', ->
+    rows := people().each('SELECT name FROM people ORDER BY id')
+    assert rows.next().text('name') == 'ann'
+    assert rows.next().text('name') == 'bob'
+    assert not rows.has_next()
 
 describe 'transaction', ->
   names := (db: SQLite): String?[] ->
@@ -751,12 +832,6 @@ describe 'each', ->
       assert_throws not_read_only(sql), -> db.each(sql).count()
       assert not db.query(sql).is_empty()
     assert db.query('SELECT name FROM people').length == 2
-
-  test 'throws for the next row once the database is closed', ->
-    db := people()
-    rows := db.each('SELECT name FROM people')
-    db.close()
-    assert_throws misuse('the database is closed'), -> rows.has_next()
 
   test 'reads on after a transaction has rolled back', ->
     db := people()

@@ -57,8 +57,10 @@ export class StatementCache
     statement.bind_all parameters
     statement
 
-  ## Keeps a statement that has run to its end, without its parameters.
+  ## Keeps a statement that has run to its end, without its parameters, unless the connection is
+  ## closed.
   keep := (statement: Statement): void ->
+    return if @connection.closed
     statement.reset()
     @statements.remove statement.sql
     @statements[statement.sql] = statement

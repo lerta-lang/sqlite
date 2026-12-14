@@ -1,9 +1,28 @@
-# The handle of a database, which its statements hold, so that it outlives them.
+# The handle of a database, which its statements hold, so that it outlives them unless it is
+# closed.
+import misuse from './error'
 
 extern lerta_sqlite_close: (Int) -> void
 
-## A database, closed once nothing holds it: its SQLite, and the statements left of it.
+## A database, closed by `close`, or else once nothing holds it: its SQLite, and the statements left
+## of it.
 export class Connection
   args
-    pointer: Int
-  deinit := (): void -> lerta_sqlite_close @pointer
+    private handle: Int
+
+  ## Once closed, its statements are finalized, and are not to be used.
+  var closed = false
+  deinit := (): void -> @close()
+
+  ## Its SQLite, which throws once it is closed.
+  pointer := (): Int ->
+    @check_open()
+    @handle
+
+  check_open := (): void -> throw misuse('the database is closed') if @closed
+
+  ## Finalizes the statements left of it, and closes it. Closing it again does nothing.
+  close := (): void ->
+    return if @closed
+    @closed = true
+    lerta_sqlite_close @handle

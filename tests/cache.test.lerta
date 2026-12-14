@@ -2,7 +2,8 @@ import StatementCache from '../src/cache'
 import Connection from '../src/connection'
 import flags_of from '../src/database'
 import Value from '../src/row'
-import describe, test from 'std:test'
+import SQLiteError from '../src/error'
+import assert_throws, describe, test from 'std:test'
 
 extern lerta_sqlite_open: (String, Int) -> Int
 
@@ -33,6 +34,27 @@ describe 'StatementCache', ->
     cache := cache_of(2)
     statement := ran(cache, 'SELECT 1')
     assert cache.take('SELECT 1', NONE) != statement
+
+  test 'gives statements that throw once their connection is closed', ->
+    connection := Connection(lerta_sqlite_open(':memory:', flags_of('rwc')))
+    cache := StatementCache(connection, capacity: 2)
+    cache.keep ran(cache, 'SELECT 3')
+    statement := cache.take('SELECT 1 AS a', NONE)
+    connection.close()
+    connection.close()
+    closed := SQLiteError(message: 'the database is closed', code: 21)
+    assert_throws closed, -> statement.run()
+    assert_throws closed, -> statement.reset()
+    assert_throws closed, -> statement.bind_all NONE
+    assert_throws closed, -> statement.is_read_only()
+    assert_throws closed, -> statement.rows()
+    assert_throws closed, -> statement.each(-> pass).count()
+    assert_throws closed, -> cache.take('SELECT 2', NONE)
+    assert_throws closed, -> cache.take('SELECT 3', NONE)
+    assert_throws closed, -> cache.run('SELECT 2', NONE)
+
+    # Keeps nothing, rather than throw.
+    cache.keep statement
 
   test 'drops the least recently used beyond its capacity', ->
     cache := cache_of(2)

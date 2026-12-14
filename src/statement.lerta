@@ -34,30 +34,33 @@ BLOB := 4
 ## The values of a statement's parameters, by place or by name.
 export type Parameters = Value[] | Map<String, Value>
 
-## A statement with its parameters, finalized once nothing holds it.
+## A statement with its parameters, finalized once nothing holds it, or once its connection is
+## closed, after which its methods throw.
 export class Statement
   args
     private
       connection: Connection
-      pointer: Int
+      handle: Int
 
     ## The SQL that it was prepared of.
     sql: String
-  deinit := (): void -> lerta_sqlite_finalize @pointer
+
+  # Its connection, once closed, has finalized it.
+  deinit := (): void -> lerta_sqlite_finalize @handle unless @connection.closed
 
   ## The one statement of `sql`, with its parameters.
   static prepare := (connection: Connection, sql: String, parameters: Parameters): Statement ->
-    database := connection.pointer
-    pointer := lerta_sqlite_prepare(database, sql)
-    throw misuse('not one statement: ' + sql) if pointer == -1
-    throw misuse('SQL with a NUL: ' + sql) if pointer == -2
-    throw error_of(database) if pointer == 0
-    statement := Statement(connection, pointer, sql)
+    database := connection.pointer()
+    handle := lerta_sqlite_prepare(database, sql)
+    throw misuse('not one statement: ' + sql) if handle == -1
+    throw misuse('SQL with a NUL: ' + sql) if handle == -2
+    throw error_of(database) if handle == 0
+    statement := Statement(connection, handle, sql)
     statement.bind_all parameters
     statement
 
   ## Itself ready to run again from its start, without its parameters.
-  reset := (): void -> lerta_sqlite_reset @pointer
+  reset := (): void -> lerta_sqlite_reset @pointer()
 
   ## Binds its parameters, after `reset`.
   bind_all := (parameters: Parameters): void ->
@@ -67,7 +70,7 @@ export class Statement
       @bind_by_name parameters
 
   ## Whether SQLite takes it for read-only, as a SELECT; an INSERT ... RETURNING is not.
-  is_read_only := (): Bool -> lerta_sqlite_readonly(@pointer)
+  is_read_only := (): Bool -> lerta_sqlite_readonly(@pointer())
 
   ## Runs it to its end.
   run := (): void ->
@@ -112,8 +115,13 @@ export class Statement
     { has_next, next }
 
   private
+    # Its handle, which throws once the connection, closed, has finalized it.
+    pointer := ->
+      @connection.check_open()
+      @handle
+
     bind_by_place := (parameters: Value[]) ->
-      count := lerta_sqlite_parameter_count(@pointer)
+      count := lerta_sqlite_parameter_count(@pointer())
       unless parameters.length == count
         throw misuse("parameters: #{count} taken, #{parameters.length} given: #{@sql}")
       for value at index in parameters
@@ -127,8 +135,8 @@ export class Statement
       # The name of each key, as `:n`, so that another sign of the key, as `@n`, throws.
       names: Map<String, String> = {}
       keys: String[]
-      for place in 1..=lerta_sqlite_parameter_count(@pointer)
-        name := lerta_sqlite_parameter_name(@pointer, place) else throw by_place()
+      for place in 1..=lerta_sqlite_parameter_count(@pointer())
+        name := lerta_sqlite_parameter_name(@pointer(), place) else throw by_place()
         key := key_of(name) else throw by_place()
         if other := names[key]
           throw misuse("parameters '#{other}' and '#{name}' of one name: #{@sql}")
@@ -143,42 +151,42 @@ export class Statement
     bind := (place: Int, value: Value) ->
       code :=
         case value
-          when Int then lerta_sqlite_bind_int(@pointer, place, value)
-          when Float then lerta_sqlite_bind_float(@pointer, place, value)
-          when String then lerta_sqlite_bind_text(@pointer, place, value)
-          when Binary then lerta_sqlite_bind_blob(@pointer, place, value)
-          when nil then lerta_sqlite_bind_null(@pointer, place)
+          when Int then lerta_sqlite_bind_int(@pointer(), place, value)
+          when Float then lerta_sqlite_bind_float(@pointer(), place, value)
+          when String then lerta_sqlite_bind_text(@pointer(), place, value)
+          when Binary then lerta_sqlite_bind_blob(@pointer(), place, value)
+          when nil then lerta_sqlite_bind_null(@pointer(), place)
       @check code
 
     # Whether it gives a row; false once it is done.
     step := ->
-      code := lerta_sqlite_step(@pointer)
+      code := lerta_sqlite_step(@pointer())
       return true if code == ROW
       @check code unless code == DONE
       false
 
-    check := (code: Int): void -> throw error_of(@connection.pointer) unless code == OK
+    check := (code: Int): void -> throw error_of(@connection.pointer()) unless code == OK
 
     column_names := ->
       names: String[]
-      for column in 0..lerta_sqlite_column_count(@pointer)
-        name := lerta_sqlite_column_name(@pointer, column)
+      for column in 0..lerta_sqlite_column_count(@pointer())
+        name := lerta_sqlite_column_name(@pointer(), column)
         throw misuse("two columns named '#{name}': #{@sql}") if name in names
         names.push name
       names
 
     value := (column: Int): Value ->
-      case lerta_sqlite_column_type(@pointer, column)
-        when INTEGER then lerta_sqlite_column_int(@pointer, column)
-        when FLOAT then lerta_sqlite_column_float(@pointer, column)
+      case lerta_sqlite_column_type(@pointer(), column)
+        when INTEGER then lerta_sqlite_column_int(@pointer(), column)
+        when FLOAT then lerta_sqlite_column_float(@pointer(), column)
         when TEXT then @text(column)
-        when BLOB then lerta_sqlite_column_blob(@pointer, column)
+        when BLOB then lerta_sqlite_column_blob(@pointer(), column)
         else nil
 
     # TEXT that is not UTF-8 is a Binary.
     text := (column: Int): Value ->
-      text := lerta_sqlite_column_text(@pointer, column) else return
-        lerta_sqlite_column_blob(@pointer, column)
+      text := lerta_sqlite_column_text(@pointer(), column) else return
+        lerta_sqlite_column_blob(@pointer(), column)
       text
 
 # The key of `:name`, `@name` or `$name`, its name without the sign; nil of a numbered `?2`.

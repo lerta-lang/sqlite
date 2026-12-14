@@ -47,7 +47,16 @@ void lerta_sqlite_busy_timeout(int64_t db, double seconds) {
   sqlite3_busy_timeout(DB(db), milliseconds > INT32_MAX ? INT32_MAX : (int)milliseconds);
 }
 
-void lerta_sqlite_close(int64_t db) { sqlite3_close_v2(DB(db)); }
+// Finalizes the statements left of the database first, as SQLite does not close one that has any:
+// one left partly read would keep its lock. Nothing else is left of it, as the package opens no
+// blobs and no backups, so that sqlite3_close does not fail. The statements are all the package's
+// own, as the build has no module that keeps statements of its own, as FTS5 and RTREE do: SQLite
+// would finalize those again.
+void lerta_sqlite_close(int64_t db) {
+  sqlite3_stmt *stmt;
+  while ((stmt = sqlite3_next_stmt(DB(db), NULL))) sqlite3_finalize(stmt);
+  sqlite3_close(DB(db));
+}
 
 int64_t lerta_sqlite_error_code(int64_t db) { return sqlite3_extended_errcode(DB(db)); }
 

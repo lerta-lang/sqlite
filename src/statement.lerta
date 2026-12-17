@@ -55,7 +55,7 @@ export class Statement
     throw misuse('not one statement: ' + sql) if handle == -1
     throw misuse('SQL with a NUL: ' + sql) if handle == -2
     throw error_of(database) if handle == 0
-    statement := Statement(connection, handle, sql)
+    statement := Statement({ connection, handle, sql })
     statement.bind_all parameters
     statement
 

@@ -38,7 +38,7 @@ export class StatementCache
     unless statement.is_read_only()
       throw misuse('each of a statement that is not read-only, which query runs: ' + sql)
     rows := statement.each(check)
-    loan := Loan(statement, cache: @)
+    loan := Loan({ statement, cache: @ })
     has_next := ->
       more := rows.has_next()
       loan.end() unless more

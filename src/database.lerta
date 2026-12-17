@@ -139,7 +139,7 @@ export class SQLite
       depth := outer then outer.depth + 1 else 0
       savepoint := "lerta_sqlite_transaction_#{depth}"
       @control depth == 0 then 'BEGIN IMMEDIATE' else "SAVEPOINT #{savepoint}"
-      transaction := Transaction(depth, database: @)
+      transaction := Transaction({ depth, database: @ })
       @current = transaction
       try
         value := await body(transaction)

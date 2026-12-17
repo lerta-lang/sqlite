@@ -13,7 +13,10 @@ NONE: Value[]
 of := (value: Value): Value[] -> [value]
 
 cache_of := (capacity: Int) ->
-  StatementCache(capacity, connection: Connection(lerta_sqlite_open(':memory:', flags_of('rwc'))))
+  StatementCache({
+    capacity
+    connection: Connection(lerta_sqlite_open(':memory:', flags_of('rwc')))
+  })
 
 ran := (cache: StatementCache, sql: String) ->
   statement := cache.take(sql, NONE)
@@ -37,7 +40,7 @@ describe 'StatementCache', ->
 
   test 'gives statements that throw once their connection is closed', ->
     connection := Connection(lerta_sqlite_open(':memory:', flags_of('rwc')))
-    cache := StatementCache(connection, capacity: 2)
+    cache := StatementCache({ connection, capacity: 2 })
     cache.keep ran(cache, 'SELECT 3')
     statement := cache.take('SELECT 1 AS a', NONE)
     connection.close()
@@ -84,7 +87,7 @@ describe 'StatementCache', ->
 
   test 'keeps nothing of rows freed once their connection is closed', ->
     connection := Connection(lerta_sqlite_open(':memory:', flags_of('rwc')))
-    cache := StatementCache(connection, capacity: 2)
+    cache := StatementCache({ connection, capacity: 2 })
     close_partly_read := ->
       rows := cache.each('SELECT 1', NONE, -> pass)
       assert rows.has_next()

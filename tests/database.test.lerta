@@ -12,7 +12,7 @@ people := ->
   db.execute 'INSERT INTO people (name, height) VALUES (?, ?)', ['bob', nil]
   db
 
-misuse := (message: String) -> SQLiteError(message, code: 21)
+misuse := (message: String) -> SQLiteError({ message, code: 21 })
 
 describe 'SQLite.open', ->
   test 'takes a file: URI', ->
